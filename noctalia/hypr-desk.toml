@@ -1,0 +1,3 @@
+[theme.templates.user.hypr-desk]
+    input_path  = "$XDG_CONFIG_HOME/hypr-desk/noctalia-template.css"
+    output_path = "$XDG_CONFIG_HOME/hypr-desk/theme.css"

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Hypr Desk
+Comment=Desktop icons on a Wayland layer surface
+Exec=hypr-desk
+TryExec=hypr-desk
+Icon=dev.hyprdesk.HyprDesk
+Terminal=false
+Categories=Utility;
+Keywords=desktop;icons;wayland;hyprland;layer-shell;
+StartupNotify=false
+StartupWMClass=dev.hyprdesk.HyprDesk

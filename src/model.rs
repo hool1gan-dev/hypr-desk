@@ -1,0 +1,358 @@
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gtk::gio;
+use gtk::gio::prelude::*;
+use gtk::glib;
+
+use crate::persist::SortMode;
+
+const ATTRIBUTES: &str = "standard::name,standard::display-name,standard::content-type,standard::icon,standard::is-hidden,standard::size,standard::type,time::modified,time::modified-usec,thumbnail::path,thumbnail::is-valid";
+const RELOAD_DEBOUNCE_MS: u64 = 100;
+
+type ChangeListener = (u64, Rc<dyn Fn()>);
+
+#[derive(Clone)]
+pub struct DesktopItem {
+    pub file: gio::File,
+    pub filename: String,
+    pub name: String,
+    pub sort_key: String,
+    pub content_type: String,
+    pub icon: gio::Icon,
+    pub is_hidden: bool,
+    pub is_dir: bool,
+    pub size: i64,
+    pub modified: i64,
+    pub modified_usec: i64,
+    pub thumbnail_path: Option<PathBuf>,
+    pub thumbnail_valid: bool,
+    pub is_image: bool,
+}
+
+pub struct DesktopModel {
+    dir: PathBuf,
+    items: RefCell<Vec<DesktopItem>>,
+    listeners: RefCell<Vec<ChangeListener>>,
+    next_listener: Cell<u64>,
+    generation: Cell<u64>,
+    reload_source: RefCell<Option<glib::SourceId>>,
+    monitor: RefCell<Option<gio::FileMonitor>>,
+    started: Cell<bool>,
+}
+
+pub fn desktop_dir() -> PathBuf {
+    glib::user_special_dir(glib::UserDirectory::Desktop)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| glib::home_dir().join("Desktop"))
+}
+
+impl DesktopModel {
+    pub fn new(dir: PathBuf) -> Rc<Self> {
+        if !dir.exists() {
+            match std::fs::create_dir_all(&dir) {
+                Ok(()) => println!("hypr-desk: created desktop directory {}", dir.display()),
+                Err(err) => eprintln!(
+                    "hypr-desk: desktop directory {} does not exist and could not be created: {err}",
+                    dir.display()
+                ),
+            }
+        }
+        Rc::new(Self {
+            dir,
+            items: RefCell::new(Vec::new()),
+            listeners: RefCell::new(Vec::new()),
+            next_listener: Cell::new(0),
+            generation: Cell::new(0),
+            reload_source: RefCell::new(None),
+            monitor: RefCell::new(None),
+            started: Cell::new(false),
+        })
+    }
+
+    pub fn start(self: &Rc<Self>) {
+        if self.started.replace(true) {
+            return;
+        }
+
+        let file = gio::File::for_path(&self.dir);
+        match file.monitor_directory(gio::FileMonitorFlags::NONE, None::<&gio::Cancellable>) {
+            Ok(monitor) => {
+                let weak = Rc::downgrade(self);
+                monitor.connect_changed(move |_, _, _, _| {
+                    if let Some(model) = weak.upgrade() {
+                        model.schedule_reload();
+                    }
+                });
+                *self.monitor.borrow_mut() = Some(monitor);
+            }
+            Err(err) => eprintln!("hypr-desk: cannot watch {}: {err}", self.dir.display()),
+        }
+
+        self.reload();
+    }
+
+    pub fn reload(self: &Rc<Self>) {
+        let generation = self.generation.get().wrapping_add(1);
+        self.generation.set(generation);
+
+        let model = Rc::clone(self);
+        let file = gio::File::for_path(&self.dir);
+        file.enumerate_children_async(
+            ATTRIBUTES,
+            gio::FileQueryInfoFlags::NONE,
+            glib::Priority::DEFAULT_IDLE,
+            None::<&gio::Cancellable>,
+            move |result| {
+                if model.generation.get() != generation {
+                    return;
+                }
+                match result {
+                    Ok(enumerator) => model.next_batch(enumerator, generation, Vec::new()),
+                    Err(err) => {
+                        eprintln!("hypr-desk: cannot enumerate {}: {err}", model.dir.display())
+                    }
+                }
+            },
+        );
+    }
+
+    /// Every filename currently present in the model, including hidden items.
+    /// This is the existence set used for position retention; visibility is a
+    /// separate concern handled by `visible_items`.
+    pub fn all_filenames(&self) -> Vec<String> {
+        self.items
+            .borrow()
+            .iter()
+            .map(|item| item.filename.clone())
+            .collect()
+    }
+
+    pub fn visible_items(&self, show_hidden: bool, sort: SortMode) -> Vec<DesktopItem> {
+        let mut items: Vec<DesktopItem> = self
+            .items
+            .borrow()
+            .iter()
+            .filter(|item| show_hidden || !item.is_hidden)
+            .cloned()
+            .collect();
+        match sort {
+            SortMode::Name => items.sort_by(|a, b| {
+                a.sort_key
+                    .cmp(&b.sort_key)
+                    .then_with(|| a.filename.cmp(&b.filename))
+            }),
+            SortMode::Kind => items.sort_by(|a, b| {
+                (a.is_dir, &a.content_type, &a.sort_key, &a.filename).cmp(&(
+                    b.is_dir,
+                    &b.content_type,
+                    &b.sort_key,
+                    &b.filename,
+                ))
+            }),
+            SortMode::Modified => items.sort_by(|a, b| {
+                (b.modified, b.modified_usec)
+                    .cmp(&(a.modified, a.modified_usec))
+                    .then_with(|| a.sort_key.cmp(&b.sort_key))
+                    .then_with(|| a.filename.cmp(&b.filename))
+            }),
+            SortMode::Size => items.sort_by(|a, b| {
+                b.size
+                    .cmp(&a.size)
+                    .then_with(|| a.sort_key.cmp(&b.sort_key))
+                    .then_with(|| a.filename.cmp(&b.filename))
+            }),
+        }
+        items
+    }
+
+    pub fn item(&self, filename: &str) -> Option<DesktopItem> {
+        self.items
+            .borrow()
+            .iter()
+            .find(|item| item.filename == filename)
+            .cloned()
+    }
+
+    pub fn items_by_filenames(&self, filenames: &[String]) -> Vec<DesktopItem> {
+        let items = self.items.borrow();
+        filenames
+            .iter()
+            .filter_map(|filename| {
+                items
+                    .iter()
+                    .find(|item| &item.filename == filename)
+                    .cloned()
+            })
+            .collect()
+    }
+
+    pub fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+
+    pub fn connect_changed(&self, callback: impl Fn() + 'static) -> u64 {
+        let id = self.next_listener.get().wrapping_add(1);
+        self.next_listener.set(id);
+        self.listeners.borrow_mut().push((id, Rc::new(callback)));
+        id
+    }
+
+    pub fn disconnect_changed(&self, id: u64) {
+        self.listeners
+            .borrow_mut()
+            .retain(|(listener, _)| *listener != id);
+    }
+
+    fn schedule_reload(self: &Rc<Self>) {
+        if self.reload_source.borrow().is_some() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let id =
+            glib::timeout_add_local_once(Duration::from_millis(RELOAD_DEBOUNCE_MS), move || {
+                if let Some(model) = weak.upgrade() {
+                    *model.reload_source.borrow_mut() = None;
+                    model.reload();
+                }
+            });
+        *self.reload_source.borrow_mut() = Some(id);
+    }
+
+    fn next_batch(
+        self: &Rc<Self>,
+        enumerator: gio::FileEnumerator,
+        generation: u64,
+        mut items: Vec<DesktopItem>,
+    ) {
+        if self.generation.get() != generation {
+            return;
+        }
+
+        let model = Rc::clone(self);
+        let next = enumerator.clone();
+        next.next_files_async(
+            64,
+            glib::Priority::DEFAULT_IDLE,
+            None::<&gio::Cancellable>,
+            move |result| {
+                if model.generation.get() != generation {
+                    return;
+                }
+                match result {
+                    Ok(files) if files.is_empty() => {
+                        enumerator.close_async(
+                            glib::Priority::DEFAULT,
+                            None::<&gio::Cancellable>,
+                            |_| {},
+                        );
+                        model.finish(generation, items);
+                    }
+                    Ok(files) => {
+                        for info in files {
+                            if let Some(item) = item_from_info(&model.dir, &info) {
+                                items.push(item);
+                            }
+                        }
+                        model.next_batch(enumerator, generation, items);
+                    }
+                    Err(err) => eprintln!("hypr-desk: cannot read directory batch: {err}"),
+                }
+            },
+        );
+    }
+
+    fn finish(self: &Rc<Self>, generation: u64, items: Vec<DesktopItem>) {
+        if self.generation.get() != generation {
+            return;
+        }
+        let count = items.len();
+        if count > 500 {
+            eprintln!("hypr-desk: warning: {count} items in Desktop");
+        }
+        println!(
+            "hypr-desk: enumerated {count} entries from {}",
+            self.dir.display()
+        );
+        *self.items.borrow_mut() = items;
+        self.notify();
+    }
+
+    fn notify(&self) {
+        let listeners: Vec<Rc<dyn Fn()>> = self
+            .listeners
+            .borrow()
+            .iter()
+            .map(|(_, callback)| Rc::clone(callback))
+            .collect();
+        for listener in listeners {
+            listener();
+        }
+    }
+}
+
+fn item_from_info(dir: &std::path::Path, info: &gio::FileInfo) -> Option<DesktopItem> {
+    let name = info.name();
+    let Some(filename) = name.to_str().map(str::to_owned) else {
+        eprintln!(
+            "hypr-desk: skipping non-UTF-8 filename in {}",
+            dir.display()
+        );
+        return None;
+    };
+    let display_name = info.display_name().to_string();
+    let content_type = info
+        .content_type()
+        .map(|content_type| content_type.to_string())
+        .unwrap_or_default();
+    let is_dir = info.file_type() == gio::FileType::Directory;
+    let size = info.size();
+    let modified = info
+        .modification_date_time()
+        .map(|date_time| date_time.to_unix())
+        .unwrap_or(0);
+    let modified_usec = info.attribute_uint32("time::modified-usec") as i64;
+    let file = gio::File::for_path(dir.join(&name));
+    let thumbnail_path = info.attribute_file_path("thumbnail::path");
+    let thumbnail_valid = info.boolean("thumbnail::is-valid");
+    let is_image = content_type.starts_with("image/");
+
+    let mut label = display_name;
+    let mut icon = info.icon();
+
+    if is_dir {
+        icon = Some(gio::ThemedIcon::new("folder").upcast());
+    } else if content_type == "application/x-desktop"
+        && let Some(path) = file.path()
+        && let Some(app) = gio_unix::DesktopAppInfo::from_filename(path)
+    {
+        let app_name = app.display_name().to_string();
+        if !app_name.is_empty() {
+            label = app_name;
+        }
+        if let Some(app_icon) = app.icon() {
+            icon = Some(app_icon);
+        }
+    }
+
+    let icon = icon.unwrap_or_else(|| gio::ThemedIcon::new("text-x-generic").upcast());
+
+    Some(DesktopItem {
+        file,
+        filename,
+        sort_key: label.to_lowercase(),
+        name: label,
+        content_type,
+        icon,
+        is_hidden: info.is_hidden(),
+        is_dir,
+        size,
+        modified,
+        modified_usec,
+        thumbnail_path,
+        thumbnail_valid,
+        is_image,
+    })
+}

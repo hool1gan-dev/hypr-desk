@@ -1,0 +1,107 @@
+/* hypr-desk Noctalia palette.
+ * Managed by hypr-desk. Noctalia renders this template to theme.css.
+ * Do not edit theme.css: it is overwritten whenever the wallpaper/theme changes.
+ */
+
+@define-color desk_theme_primary {{ colors.primary.default.hex }};
+@define-color desk_theme_surface {{ colors.surface.default.hex }};
+@define-color desk_theme_on_surface {{ colors.on_surface.default.hex }};
+@define-color desk_theme_surface_container {{ colors.surface_container.default.hex }};
+@define-color desk_theme_on_surface_variant {{ colors.on_surface_variant.default.hex }};
+@define-color desk_theme_outline {{ colors.outline_variant.default.hex }};
+@define-color desk_theme_error {{ colors.error.default.hex }};
+
+.desk-item:hover {
+    background-color: alpha(@desk_theme_on_surface, 0.08);
+}
+
+.desk-item.selected {
+    background-color: alpha(@desk_theme_primary, 0.28);
+    box-shadow: inset 0 0 0 1px @desk_theme_primary;
+}
+
+.desk-item.folder-drop-armed {
+    background-color: alpha(@desk_theme_primary, 0.22);
+    box-shadow: inset 0 0 0 2px @desk_theme_primary;
+    transition: box-shadow 120ms ease-in-out, background-color 120ms ease-in-out;
+}
+
+.desk-item.folder-drop-armed.folder-drop-pulse {
+    box-shadow: inset 0 0 0 5px alpha(@desk_theme_primary, 0.58);
+}
+
+.desk-label {
+    color: @desk_theme_on_surface;
+}
+
+.desk-menu {
+    background-color: alpha(@desk_theme_surface_container, 0.78);
+    backdrop-filter: blur(24px);
+    border: 1px solid @desk_theme_outline;
+}
+
+.desk-menu label {
+    color: @desk_theme_on_surface;
+}
+
+.desk-menu button.desk-menu-item:hover {
+    background-color: alpha(@desk_theme_primary, 0.18);
+}
+
+.desk-menu .desk-menu-heading,
+.desk-menu .dim-label {
+    color: @desk_theme_on_surface_variant;
+}
+
+.desk-menu .desk-menu-arrow {
+    color: @desk_theme_on_surface_variant;
+}
+
+.desk-menu .desk-menu-separator {
+    background-color: @desk_theme_outline;
+}
+
+.desk-menu .desk-menu-check {
+    color: @desk_theme_primary;
+}
+
+.desk-tooltip {
+    background-color: alpha(@desk_theme_surface_container, 0.97);
+    color: @desk_theme_on_surface;
+    border: 1px solid @desk_theme_outline;
+}
+
+.desk-toast {
+    background-color: alpha(@desk_theme_surface_container, 0.97);
+    border: 1px solid @desk_theme_outline;
+}
+
+.desk-toast label {
+    color: @desk_theme_on_surface;
+}
+
+.desk-toast progressbar trough {
+    background-color: alpha(@desk_theme_on_surface, 0.16);
+}
+
+.desk-toast progressbar progress {
+    background-color: @desk_theme_primary;
+}
+
+.desk-rename-overlay .desk-rename-entry {
+    background-color: alpha(@desk_theme_surface, 0.97);
+    color: @desk_theme_on_surface;
+    border: 1px solid @desk_theme_outline;
+}
+
+.desk-rename-overlay .desk-rename-entry.error {
+    border-color: @desk_theme_error;
+}
+
+.desk-rename-entry.error {
+    box-shadow: inset 0 0 0 1px @desk_theme_error;
+}
+
+.desk-rename-error {
+    color: @desk_theme_error;
+}

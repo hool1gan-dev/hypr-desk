@@ -1,0 +1,216 @@
+# hypr-desk
+
+> **Personal, vibe-coded project.** This is my own desktop-icons experiment for
+> Linux. It is not a product, it is not professionally maintained, and it is
+> not intended for production or critical systems. I am not a software
+> developer: the code was generated with AI coding agents under my direction,
+> and I checked it mainly by using it. Treat it as experimental software and
+> use it at your own risk.
+
+hypr-desk draws desktop icons on a Wayland layer surface. It is built around my
+own Hyprland + Noctalia + Luciole setup, and it exists because I wanted desktop
+icons without giving up my compositor.
+
+## Status
+
+`0.1.0` — first public release of a personal project. It has been tested only on
+the machine and setup described below. Other wlr-layer-shell compositors may
+work, but they are not supported.
+
+## Tested on
+
+- CachyOS/Arch Linux
+- Hyprland 0.57.2
+- GTK 4.24.2
+- Noctalia shell
+- Luciole file manager
+- one `eDP-1` display at 1920x1200, scale factor 1
+
+**Not tested:** fractional scaling, physical multi-monitor hotplug, screen
+readers, or desktops other than mine. Expect rough edges if your setup differs.
+
+## What this is
+
+- A personal, vibe-coded desktop-icons layer for Hyprland and wlr-layer-shell.
+- A way to keep files, folders, launchers, thumbnails, drag-and-drop, and
+  Noctalia theming on the desktop.
+- Experimental software with no support guarantee.
+
+## What this is not
+
+- A general-purpose desktop environment.
+- A replacement for your file manager.
+- Production software.
+
+## Features
+
+- Grid of desktop files, themed icons, thumbnails, and readable labels.
+- Click, Ctrl/Shift selection, rubber-band selection, and keyboard navigation.
+- Open, Open With, rename, trash, copy/cut/paste, properties, and context menus.
+- Drag to reposition within the grid; occupied cells swap.
+- Drag files out to other apps (`GdkFileList` + `text/uri-list`).
+- Drop files in; copy by default, move when the source advertises a move.
+- Drop onto a folder icon to move/copy into that folder.
+- Hover an internal drag over a folder for about 650 ms to arm a folder drop;
+  the folder pulses, and releasing then moves the selection into it instead of
+  swapping grid cells.
+- Create folders/text files, sort by name/kind/modified/size, clean up, icon size,
+  hidden-file toggle.
+- `config.toml` settings with live reload; `layout.json` stores positions only.
+- Multi-monitor: `primary`, `all`, or an explicit connector list, with hotplug.
+- Optional Noctalia palette theming, live wallpaper updates, and frosted menu
+  blur through GTK's `backdrop-filter`.
+
+## Requirements
+
+- Linux/Wayland with `wlr-layer-shell` (Hyprland tested).
+- GTK 4.24 or newer.
+- `gtk4-layer-shell` development files.
+- Rust 1.93 or newer.
+
+## Build
+
+```sh
+cargo build --release --locked
+```
+
+Install the binary:
+
+```sh
+cargo install --path . --locked
+```
+
+## Run
+
+```sh
+hypr-desk
+```
+
+The app is single-instance. Subsequent CLI invocations are forwarded to the
+running instance.
+
+### Hyprland autostart
+
+If your Hyprland config uses Lua, add it to the autostart section:
+
+```lua
+hl.exec_cmd("hypr-desk")
+```
+
+Alternatively, copy `packaging/dev.hyprdesk.HyprDesk.desktop` to
+`~/.config/autostart/dev.hyprdesk.HyprDesk.desktop` if your session uses XDG
+autostart.
+
+No Hyprland layer rule is required. The desktop surface declares its own
+namespace, layer, keyboard mode, and exclusive zone. Menu blur comes from GTK's
+`backdrop-filter`, not a compositor layer rule.
+
+## Configuration
+
+Config lives at `$XDG_CONFIG_HOME/hypr-desk/config.toml`
+(`~/.config/hypr-desk/config.toml` by default):
+
+```toml
+icon_size = 64          # 32..160
+label_font_size = 12    # 8..24
+grid_padding = 16       # 0..64
+show_hidden = false
+sort = "name"           # name | kind | modified | size
+monitors = "primary"    # primary | all | ["eDP-1", "HDMI-A-1"]
+                        # "primary" means the first monitor reported by GDK;
+                        # an unmatched connector list falls back to it with a warning.
+```
+
+Changes are picked up automatically. The context menu and CLI also write this
+file.
+
+`layout.json` in the same directory stores per-monitor cell positions and is
+managed by the app. It is written atomically; you do not need to edit it by hand.
+
+## CLI
+
+```sh
+hypr-desk toggle-hidden
+hypr-desk set-size 96       # 32..160
+hypr-desk clean-up
+hypr-desk reload
+```
+
+## Controls
+
+- Click to select; Ctrl+click toggles; Shift+click selects a range.
+- Drag on empty canvas to rubber-band select.
+- Double-click or Enter opens the selection.
+- F2 renames; Delete moves to trash.
+- Ctrl+A selects all; Ctrl+C/Ctrl+X/Ctrl+V copy, cut, and paste.
+- Arrow keys move the selection focus.
+- Right-click empty space for New Folder/New Text File, Sort By, Clean Up, Icon
+  Size, hidden files, and Open Desktop Folder.
+- Right-click an item for Open, Open With, Rename, Move to Trash, Copy, Cut, and
+  Properties.
+
+## Drag and drop
+
+- Internal drag snaps to the target cell; dropping on an occupied cell swaps.
+- External drag-out offers both a `GdkFileList` and a `text/uri-list`.
+- Dropping files in copies them by default.
+- If the drag source advertises `MOVE` (for example Luciole with its default
+  move preference), the file or folder is moved; across filesystems the app
+  copies the complete tree first and removes the source only after success.
+- Dropping onto a folder icon routes the files into that folder.
+- For an internal drag, hover over a folder for about 650 ms to arm it; the
+  folder pulses, and releasing moves the selection into it. Release sooner to
+  swap cells as usual.
+- Wayland does not deliver keyboard modifiers to drop targets during DnD, so the
+  app follows the action advertised by the source rather than reading Shift
+  itself.
+
+## Theming
+
+Noctalia users can follow the wallpaper palette for the selection outline,
+menus, tooltips, toast, and rename surfaces. The app writes a Noctalia template
+to `~/.config/hypr-desk/noctalia-template.css`; Noctalia renders it to
+`theme.css`, which the app watches and reloads live.
+
+Setup, overlay installation, and verification are documented in
+[`noctalia/README.md`](noctalia/README.md).
+
+## Security notes
+
+- `.desktop` files are application launchers. New or modified launchers are
+  untrusted by default: opening one shows its filename and `Exec=` command and
+  asks for Open as Text, Launch Once, or Trust and Launch. Trust is bound to the
+  file path and a SHA-256 content hash, so editing or replacing the launcher
+  requires approval again. A trusted launcher still runs with your user
+  privileges; only trust launchers you have reviewed.
+- The app itself does not perform network requests and does not use shell
+  commands for file operations.
+- Non-UTF-8 filenames are skipped (and logged) instead of being displayed with a
+  lossy name, which avoids ambiguous file operations.
+- Config, layout, and theme-template writes use unique atomic temp files with
+  restrictive permissions and refuse to follow symlinks planted at temp paths.
+- Config/layout/theme reads are limited to regular files with strict byte caps;
+  FIFOs cannot block the UI.
+- Symlinks are preserved during transfers, and symlinked folder drop targets are
+  rejected rather than silently writing outside the Desktop tree.
+
+## Known limitations
+
+- Cross-monitor internal folder-drop arming is not implemented; dragging a
+  selection onto a folder on another monitor uses the external drop path.
+- Incoming drops must expose `GdkFileList`; `text/uri-list`-only sources are
+  not accepted. Adding a second URI drop target interfered with internal
+  icon-arrangement drags, so the file-list target is kept alone.
+- Very large grids use pages with mouse-wheel/PageUp/PageDown navigation rather
+  than continuous scrolling.
+- Config comments and hand formatting are preserved while the config is
+  unchanged, but a config change rewrites the file canonically.
+- Conflict dialogs during a drag into Luciole can block pointer input on
+  Hyprland 0.57.2. This is an upstream Hyprland drag-and-drop bug fixed after
+  that release; use a newer Hyprland build or Copy/Paste as a workaround.
+- The GTK baseline is heavier than the original startup/RSS targets. A separate
+  GPUI port is planned outside the GTK main branch.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
