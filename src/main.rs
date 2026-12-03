@@ -83,6 +83,9 @@ fn load_css() {
     let provider = gtk::CssProvider::new();
     provider.load_from_string(
         r#"
+        @define-color desk_theme_surface_container #1e1e1e;
+        @define-color desk_theme_outline rgba(255, 255, 255, 0.16);
+
         window.hypr-desk {
             background: transparent;
         }
@@ -161,9 +164,13 @@ fn load_css() {
             font-size: 11px;
         }
         .desk-rename-entry {
+            background-color: rgba(28, 30, 34, 0.96);
+            color: #ffffff;
+            border: 1px solid rgba(255, 255, 255, 0.55);
+            border-radius: 4px;
             font-size: 12px;
             min-height: 22px;
-            padding: 0 2px;
+            padding: 2px 4px;
         }
         .desk-rename-entry.error {
             box-shadow: inset 0 0 0 1px #ff6b6b;
@@ -221,23 +228,6 @@ fn load_css() {
             font-family: monospace;
             font-size: 11px;
             color: #ffd8a8;
-        }
-        .desk-rename-overlay {
-            background: transparent;
-            border: none;
-            box-shadow: none;
-            padding: 0;
-        }
-        .desk-rename-overlay .desk-rename-entry {
-            background-color: rgba(28, 30, 34, 0.96);
-            color: #ffffff;
-            border: 1px solid rgba(255, 255, 255, 0.55);
-            border-radius: 6px;
-            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
-            min-height: 22px;
-        }
-        .desk-rename-overlay .desk-rename-entry.error {
-            border-color: #ff6b6b;
         }
         "#,
     );

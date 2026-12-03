@@ -9,7 +9,7 @@ use gtk::{Align, gdk, gio, glib, pango};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::model::{DesktopItem, DesktopModel};
-use crate::persist::{Persistence, Settings, SortMode};
+use crate::persist::{CleanupAlignment, NameEllipsis, Persistence, Settings, SortMode};
 use crate::state::AppState;
 use crate::thumbnails::{ThumbCallback, ThumbJob, ThumbKey, ThumbnailService};
 use crate::transfer::{self, Source, TransferEvent, TransferManager, path_exists};
@@ -53,8 +53,6 @@ pub struct DesktopView {
     manual_press: RefCell<Option<(f64, f64)>>,
     band: RefCell<Option<BandRect>>,
     editing: RefCell<Option<Editing>>,
-    overlay_edit: RefCell<Option<OverlayEdit>>,
-    pending_overlay_edit: Cell<bool>,
     clipboard: RefCell<Option<Clipboard>>,
     tooltip: gtk::Label,
     hovered: RefCell<Option<String>>,
@@ -90,6 +88,10 @@ struct ItemWidget {
     root: gtk::Box,
     image: gtk::Image,
     label: gtk::Label,
+    label_slot: gtk::Box,
+    label_slot_size: (i32, i32),
+    labels_visible: bool,
+    full_name: String,
     fingerprint: String,
     is_image: bool,
     thumbnail_applied: Cell<bool>,
@@ -97,19 +99,14 @@ struct ItemWidget {
 
 struct Editing {
     filename: String,
-    container: gtk::Box,
+    label_slot: gtk::Box,
+    label_slot_size: (i32, i32),
+    image: gtk::Image,
     label: gtk::Label,
-    entry: gtk::Entry,
-    edit_box: gtk::Box,
+    labels_visible: bool,
+    editor: gtk::TextView,
+    edit_box: gtk::Overlay,
     error: gtk::Label,
-}
-
-struct OverlayEdit {
-    filename: String,
-    entry: gtk::Entry,
-    error: gtk::Label,
-    select: (i32, i32),
-    initial_focus: Cell<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -145,6 +142,10 @@ struct GridGeometry {
     label_height: i32,
     font_size: i32,
     padding: i32,
+    selection_padding: i32,
+    name_max_chars: i32,
+    name_ellipsis: NameEllipsis,
+    show_labels: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -152,6 +153,7 @@ enum MenuPage {
     Empty,
     Sort,
     IconSize,
+    CleanupDirection,
 }
 
 impl Drop for DesktopView {
@@ -268,8 +270,6 @@ impl DesktopView {
             manual_press: RefCell::new(None),
             band: RefCell::new(None),
             editing: RefCell::new(None),
-            overlay_edit: RefCell::new(None),
-            pending_overlay_edit: Cell::new(false),
             clipboard: RefCell::new(None),
             tooltip,
             hovered: RefCell::new(None),
@@ -662,14 +662,27 @@ impl DesktopView {
         if width <= 0 || height <= 0 {
             return;
         }
-        if self.editing.borrow().is_some() || self.overlay_edit.borrow().is_some() {
+        if self.editing.borrow().is_some() {
             self.deferred_relayout.set(true);
             return;
         }
         self.clear_hover();
         self.clear_folder_drop();
 
-        let (items, existing, icon_size, label_font_size, grid_padding, stored) = {
+        let (
+            items,
+            existing,
+            icon_size,
+            label_font_size,
+            grid_padding,
+            selection_padding,
+            name_max_chars,
+            name_ellipsis,
+            cleanup_alignment,
+            label_min_icon_size,
+            hide_labels,
+            stored,
+        ) = {
             let settings = self.settings.borrow();
             (
                 self.model
@@ -678,6 +691,12 @@ impl DesktopView {
                 settings.icon_size,
                 settings.label_font_size,
                 settings.grid_padding,
+                settings.selection_padding,
+                settings.name_max_chars,
+                settings.name_ellipsis,
+                settings.cleanup_alignment,
+                settings.label_min_icon_size,
+                settings.hide_labels,
                 settings
                     .positions
                     .get(&self.monitor_name)
@@ -690,8 +709,32 @@ impl DesktopView {
         let reserved: HashSet<String> = self.reserved_slots.borrow().keys().cloned().collect();
 
         self.prune_selection(&items);
-        let geometry = GridGeometry::new(width, height, icon_size, label_font_size, grid_padding);
-        let (assignments, _fixes) = compute_assignments(&items, &geometry, &stored, &reserved);
+        let previous_geometry = *self.geometry.borrow();
+        let mut geometry =
+            GridGeometry::new(width, height, icon_size, label_font_size, grid_padding);
+        let max_padding_x = ((geometry.cell_w - icon_size) / 2).max(0);
+        let max_padding_y = ((geometry.cell_h - icon_size - 6 - geometry.label_height) / 2).max(0);
+        geometry.selection_padding = selection_padding.min(max_padding_x).min(max_padding_y);
+        geometry.name_max_chars = name_max_chars;
+        geometry.name_ellipsis = name_ellipsis;
+        geometry.show_labels = !hide_labels && icon_size >= label_min_icon_size;
+        if !geometry.show_labels {
+            geometry.set_labels_hidden(height, grid_padding);
+        }
+        let layout_metrics_changed = previous_geometry.is_some_and(|previous| {
+            previous.cell_w != geometry.cell_w
+                || previous.cell_h != geometry.cell_h
+                || previous.padding != geometry.padding
+        });
+        let (assignments, fixes) = compute_assignments(
+            &items,
+            &geometry,
+            &stored,
+            &reserved,
+            cleanup_alignment,
+            previous_geometry.as_ref(),
+            layout_metrics_changed,
+        );
 
         *self.geometry.borrow_mut() = Some(geometry);
         *self.assignments.borrow_mut() = assignments.clone();
@@ -699,9 +742,24 @@ impl DesktopView {
             .iter()
             .map(|(filename, cell)| (*cell, filename.clone()))
             .collect();
-        // Geometry corrections are display-only. Persisting them would
-        // overwrite valid positions after a temporary smaller window or
-        // monitor change.
+        // Display-only corrections are enough when only the viewport changes.
+        // When cell/layout metrics change, persist the moved cells so an icon
+        // that no longer fits the first page cannot disappear on the next
+        // relayout.
+        if layout_metrics_changed && !fixes.is_empty() {
+            let positions = {
+                let mut settings = self.settings.borrow_mut();
+                let map = settings
+                    .positions
+                    .entry(self.monitor_name.clone())
+                    .or_default();
+                for (filename, position) in &fixes {
+                    map.insert(filename.clone(), *position);
+                }
+                settings.positions.clone()
+            };
+            self.persistence.save_layout_debounced(&positions);
+        }
 
         let mut placed: Vec<(&DesktopItem, (usize, usize))> = items
             .iter()
@@ -771,12 +829,20 @@ impl DesktopView {
             } else {
                 self.fixed.move_(&widget.root, x as f64, y as f64);
             }
-            if item.is_image && !widget.thumbnail_applied.get() {
-                self.request_thumbnail(item, geometry.icon_size);
-            }
             self.widgets
                 .borrow_mut()
                 .insert(item.filename.clone(), widget);
+            if item.is_image {
+                let needs_thumbnail = self
+                    .widgets
+                    .borrow()
+                    .get(&item.filename)
+                    .map(|widget| !widget.thumbnail_applied.get())
+                    .unwrap_or(true);
+                if needs_thumbnail {
+                    self.request_thumbnail(item, geometry.icon_size);
+                }
+            }
         }
         self.update_page_indicator();
         self.schedule_thumbnail_retry();
@@ -1241,8 +1307,8 @@ impl DesktopView {
         if current_size != Some(key.size) {
             return;
         }
-        let widget = self.widgets.borrow().get(&key.filename).cloned();
-        if let Some(widget) = widget {
+        let widgets = self.widgets.borrow();
+        if let Some(widget) = widgets.get(&key.filename) {
             widget.thumbnail_applied.set(true);
             widget.image.set_paintable(Some(texture));
             widget.image.set_pixel_size(key.size);
@@ -1639,7 +1705,6 @@ impl DesktopView {
         if self.drag_source_item.borrow().is_none()
             || self.panel_open()
             || self.editing.borrow().is_some()
-            || self.overlay_edit.borrow().is_some()
         {
             self.clear_folder_drop();
             return;
@@ -1787,10 +1852,7 @@ impl DesktopView {
         if self.press.borrow().is_some() {
             return;
         }
-        if self.panel_open()
-            || self.editing.borrow().is_some()
-            || self.overlay_edit.borrow().is_some()
-        {
+        if self.panel_open() || self.editing.borrow().is_some() {
             return;
         }
 
@@ -1842,7 +1904,6 @@ impl DesktopView {
         self.on_manual_motion(x, y);
         if self.panel_open()
             || self.editing.borrow().is_some()
-            || self.overlay_edit.borrow().is_some()
             || self.manual_press.borrow().is_some()
             || self.band.borrow().is_some()
         {
@@ -1869,7 +1930,13 @@ impl DesktopView {
             .widgets
             .borrow()
             .get(&filename)
-            .map(|widget| widget.label.layout().is_ellipsized())
+            .map(|widget| {
+                !widget.label.is_visible()
+                    || widget.label.layout().is_ellipsized()
+                    || widget.label.text().as_str() != widget.full_name
+                    || widget.full_name.chars().count()
+                        > (widget.label.max_width_chars().max(1) as usize) * 2
+            })
             .unwrap_or(false);
         if !truncated {
             return;
@@ -1886,7 +1953,6 @@ impl DesktopView {
             }
             if view.panel_open()
                 || view.editing.borrow().is_some()
-                || view.overlay_edit.borrow().is_some()
                 || view.manual_press.borrow().is_some()
                 || view.band.borrow().is_some()
             {
@@ -1954,7 +2020,7 @@ impl DesktopView {
             return false;
         };
         editing
-            .entry
+            .edit_box
             .compute_bounds(&self.root)
             .map(|bounds| {
                 x >= bounds.x() as f64
@@ -1979,78 +2045,118 @@ impl DesktopView {
         let Some(item) = self.model.item(filename) else {
             return;
         };
-        let Some((container, label)) = self
-            .widgets
-            .borrow()
-            .get(filename)
-            .map(|widget| (widget.root.clone(), widget.label.clone()))
+        let Some((label_slot, label_slot_size, image, label, labels_visible)) =
+            self.widgets.borrow().get(filename).map(|widget| {
+                (
+                    widget.label_slot.clone(),
+                    widget.label_slot_size,
+                    widget.image.clone(),
+                    widget.label.clone(),
+                    widget.labels_visible,
+                )
+            })
         else {
             return;
         };
+        let Some(geometry) = *self.geometry.borrow() else {
+            return;
+        };
 
-        container.remove(&label);
-        let entry = gtk::Entry::new();
-        entry.set_text(&item.filename);
-        gtk::prelude::EntryExt::set_alignment(&entry, 0.5);
-        entry.set_width_chars((item.filename.chars().count() as i32).clamp(8, 30));
-        entry.set_max_width_chars(30);
-        entry.set_hexpand(true);
-        entry.add_css_class("desk-rename-entry");
+        let editor_width = (geometry.cell_w - geometry.selection_padding * 2 - 12).max(48);
+        let editor_height = if labels_visible {
+            geometry.label_height.max(24)
+        } else {
+            (geometry.cell_h - geometry.selection_padding * 2).max(24)
+        };
+        let editor = gtk::TextView::new();
+        editor.set_wrap_mode(gtk::WrapMode::WordChar);
+        editor.set_accepts_tab(false);
+        editor.set_size_request(editor_width, editor_height);
+        editor.set_hexpand(true);
+        editor.set_vexpand(true);
+        editor.add_css_class("desk-rename-entry");
+        let buffer = editor.buffer();
+        buffer.set_text(&item.filename);
+        let (start, end) = stem_range(&item.filename);
+        buffer.select_range(
+            &buffer.iter_at_offset(start as i32),
+            &buffer.iter_at_offset(end as i32),
+        );
+
+        let scrolled = gtk::ScrolledWindow::new();
+        scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scrolled.set_size_request(editor_width, editor_height);
+        scrolled.set_halign(Align::Fill);
+        scrolled.set_valign(Align::Start);
+        scrolled.set_child(Some(&editor));
 
         let error = gtk::Label::new(None);
         error.add_css_class("desk-rename-error");
         error.set_wrap(true);
+        error.set_max_width_chars(((editor_width - 8) / 7).max(8));
         error.set_visible(false);
+        error.set_valign(Align::End);
+        error.set_halign(Align::Start);
+        error.set_margin_start(4);
+        error.set_margin_end(4);
+        error.set_margin_bottom(2);
 
-        let edit_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        edit_box.set_halign(Align::Fill);
-        edit_box.append(&entry);
-        edit_box.append(&error);
-        container.append(&edit_box);
+        let edit_box = gtk::Overlay::new();
+        edit_box.set_child(Some(&scrolled));
+        edit_box.add_overlay(&error);
+        edit_box.set_size_request(editor_width, editor_height);
+        edit_box.set_halign(Align::Center);
+        edit_box.set_valign(Align::Start);
 
-        let (start, end) = stem_range(&item.filename);
+        label.set_visible(false);
+        if !labels_visible {
+            image.set_visible(false);
+        }
+        label_slot.set_visible(true);
+        label_slot.set_size_request(editor_width, editor_height);
+        label_slot.append(&edit_box);
+
         *self.editing.borrow_mut() = Some(Editing {
             filename: item.filename.clone(),
-            container,
+            label_slot,
+            label_slot_size,
+            image,
             label,
-            entry: entry.clone(),
+            labels_visible,
+            editor: editor.clone(),
             edit_box,
             error,
         });
 
         let weak = Rc::downgrade(self);
-        entry.connect_activate(move |_| {
-            if let Some(view) = weak.upgrade() {
-                view.finish_rename(true);
-            }
-        });
-
-        let focus = gtk::EventControllerFocus::new();
-        let weak = Rc::downgrade(self);
-        focus.connect_leave(move |_| {
-            if let Some(view) = weak.upgrade() {
-                view.finish_rename(true);
-            }
-        });
-        entry.add_controller(focus);
-
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = Rc::downgrade(self);
         keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
-                if let Some(view) = weak.upgrade() {
-                    view.cancel_rename();
-                }
+            let Some(view) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if key == gdk::Key::Return || key == gdk::Key::KP_Enter {
+                view.finish_rename(true);
+                glib::Propagation::Stop
+            } else if key == gdk::Key::Escape {
+                view.cancel_rename();
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
             }
         });
-        entry.add_controller(keys);
+        editor.add_controller(keys);
 
-        entry.grab_focus();
-        entry.select_region(start as i32, end as i32);
+        let weak = Rc::downgrade(self);
+        let focus = gtk::EventControllerFocus::new();
+        focus.connect_leave(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.finish_rename(true);
+            }
+        });
+        editor.add_controller(focus);
+
+        editor.grab_focus();
     }
 
     fn finish_rename(self: &Rc<Self>, commit: bool) {
@@ -2064,15 +2170,16 @@ impl DesktopView {
             let Some(editing) = editing.as_ref() else {
                 return;
             };
-            (editing.filename.clone(), editing.entry.text().to_string())
+            let buffer = editing.editor.buffer();
+            (
+                editing.filename.clone(),
+                buffer
+                    .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                    .to_string(),
+            )
         };
 
-        if new_name.is_empty()
-            || new_name == "."
-            || new_name == ".."
-            || new_name.contains('/')
-            || new_name.contains('\0')
-        {
+        if !valid_new_name(&new_name) {
             self.rename_error("Enter a valid file name");
             return;
         }
@@ -2091,8 +2198,13 @@ impl DesktopView {
             return;
         };
         self.root.grab_focus();
-        editing.container.remove(&editing.edit_box);
-        editing.container.append(&editing.label);
+        editing.label_slot.remove(&editing.edit_box);
+        editing
+            .label_slot
+            .set_size_request(editing.label_slot_size.0, editing.label_slot_size.1);
+        editing.label_slot.set_visible(editing.labels_visible);
+        editing.image.set_visible(true);
+        editing.label.set_visible(editing.labels_visible);
         self.flush_deferred_relayout();
 
         let source = self.model.dir().join(&filename);
@@ -2115,225 +2227,23 @@ impl DesktopView {
         };
         editing.error.set_text(message);
         editing.error.set_visible(true);
-        editing.entry.add_css_class("error");
-        editing.entry.grab_focus();
+        editing.editor.add_css_class("error");
+        editing.editor.grab_focus();
     }
 
     fn cancel_rename(&self) {
         let editing = self.editing.borrow_mut().take();
         self.root.grab_focus();
         if let Some(editing) = editing {
-            editing.container.remove(&editing.edit_box);
-            editing.container.append(&editing.label);
+            editing.label_slot.remove(&editing.edit_box);
+            editing
+                .label_slot
+                .set_size_request(editing.label_slot_size.0, editing.label_slot_size.1);
+            editing.label_slot.set_visible(editing.labels_visible);
+            editing.image.set_visible(true);
+            editing.label.set_visible(editing.labels_visible);
         }
         self.flush_deferred_relayout();
-    }
-
-    fn rename_selected_overlay(self: &Rc<Self>) {
-        let selection = self.selection.borrow().clone();
-        if let [filename] = selection.as_slice() {
-            self.start_overlay_rename(filename);
-        } else {
-            self.close_panel();
-        }
-    }
-
-    fn start_overlay_rename(self: &Rc<Self>, filename: &str) {
-        if self.overlay_edit.borrow().is_some() {
-            return;
-        }
-        let Some(item) = self.model.item(filename) else {
-            self.close_panel();
-            return;
-        };
-        let Some(cell) = self.assignments.borrow().get(filename).copied() else {
-            self.close_panel();
-            return;
-        };
-        let Some(geometry) = *self.geometry.borrow() else {
-            self.close_panel();
-            return;
-        };
-
-        if !self.panel_open() {
-            self.open_panel(geometry.cell_w - 8);
-        }
-        let panel = self.panel();
-        while let Some(child) = panel.first_child() {
-            panel.remove(&child);
-        }
-        panel.remove_css_class("desk-menu");
-        panel.add_css_class("desk-rename-overlay");
-
-        let Some((cell_x, cell_y)) = geometry.page_position(cell.0, cell.1, self.page.get()) else {
-            self.close_panel();
-            return;
-        };
-        panel.set_size_request(geometry.cell_w - 8, -1);
-        panel.set_margin_start(cell_x + 4);
-        panel.set_margin_top(cell_y + geometry.icon_size + 6);
-
-        let max_chars = ((geometry.cell_w - 20) / 7).clamp(8, 30);
-        let entry = gtk::Entry::new();
-        entry.set_text(&item.filename);
-        gtk::prelude::EntryExt::set_alignment(&entry, 0.5);
-        entry.set_width_chars(max_chars);
-        entry.set_max_width_chars(max_chars);
-        entry.set_size_request(geometry.cell_w - 12, -1);
-        entry.set_hexpand(true);
-        entry.add_css_class("desk-rename-entry");
-
-        let error = gtk::Label::new(None);
-        error.add_css_class("desk-rename-error");
-        error.set_wrap(true);
-        error.set_max_width_chars(max_chars);
-        error.set_visible(false);
-
-        let edit_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        edit_box.set_halign(Align::Fill);
-        edit_box.append(&entry);
-        edit_box.append(&error);
-        panel.append(&edit_box);
-
-        let (start, end) = stem_range(&item.filename);
-        *self.overlay_edit.borrow_mut() = Some(OverlayEdit {
-            filename: item.filename.clone(),
-            entry: entry.clone(),
-            error,
-            select: (start as i32, end as i32),
-            initial_focus: Cell::new(true),
-        });
-
-        let weak = Rc::downgrade(self);
-        entry.connect_activate(move |_| {
-            if let Some(view) = weak.upgrade() {
-                view.finish_overlay_rename(true);
-            }
-        });
-
-        let focus = gtk::EventControllerFocus::new();
-        let weak = Rc::downgrade(self);
-        focus.connect_leave(move |_| {
-            if let Some(view) = weak.upgrade() {
-                view.finish_overlay_rename(true);
-            }
-        });
-        entry.add_controller(focus);
-
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
-                if let Some(view) = weak.upgrade() {
-                    view.cancel_overlay_rename();
-                }
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        });
-        entry.add_controller(keys);
-
-        entry.grab_focus();
-        entry.select_region(start as i32, end as i32);
-        let deferred_entry = entry.clone();
-        glib::idle_add_local_once(move || {
-            if deferred_entry.root().is_some() {
-                deferred_entry.grab_focus();
-                deferred_entry.select_region(start as i32, end as i32);
-            }
-        });
-        let weak = Rc::downgrade(self);
-        glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || {
-            if let Some(view) = weak.upgrade() {
-                view.focus_overlay_entry();
-            }
-        });
-    }
-
-    fn focus_overlay_entry(&self) {
-        if let Some(overlay) = self.overlay_edit.borrow().as_ref() {
-            overlay.entry.grab_focus();
-            if overlay.initial_focus.replace(false) {
-                overlay
-                    .entry
-                    .select_region(overlay.select.0, overlay.select.1);
-            }
-        }
-    }
-
-    fn overlay_rename_error(&self, message: &str) {
-        let overlay = self.overlay_edit.borrow();
-        let Some(overlay) = overlay.as_ref() else {
-            return;
-        };
-        overlay.error.set_text(message);
-        overlay.error.set_visible(true);
-        overlay.entry.add_css_class("error");
-        overlay.entry.grab_focus();
-    }
-
-    fn finish_overlay_rename(self: &Rc<Self>, commit: bool) {
-        if !commit {
-            self.cancel_overlay_rename();
-            return;
-        }
-
-        let (filename, new_name) = {
-            let overlay = self.overlay_edit.borrow();
-            let Some(overlay) = overlay.as_ref() else {
-                return;
-            };
-            (overlay.filename.clone(), overlay.entry.text().to_string())
-        };
-        if !path_exists(&self.model.dir().join(&filename)) {
-            self.cancel_overlay_rename();
-            self.show_error("Rename cancelled", "The item no longer exists.");
-            return;
-        }
-
-        if new_name.is_empty()
-            || new_name == "."
-            || new_name == ".."
-            || new_name.contains('/')
-            || new_name.contains('\0')
-        {
-            self.overlay_rename_error("Enter a valid file name");
-            return;
-        }
-        if new_name == filename {
-            self.cancel_overlay_rename();
-            return;
-        }
-        let target = self.model.dir().join(&new_name);
-        if path_exists(&target) {
-            self.overlay_rename_error("A file with that name already exists");
-            return;
-        }
-
-        if self.overlay_edit.borrow_mut().take().is_none() {
-            return;
-        }
-        self.close_panel();
-
-        let source = self.model.dir().join(&filename);
-        match transfer::rename_noreplace(&source, &target) {
-            Ok(()) => {
-                self.apply_rename_success(&filename, &new_name);
-                self.model.reload();
-            }
-            Err(err) => {
-                eprintln!("hypr-desk: rename failed: {err}");
-                self.show_error("Rename failed", &err.to_string());
-            }
-        }
-    }
-
-    fn cancel_overlay_rename(self: &Rc<Self>) {
-        if self.overlay_edit.borrow_mut().take().is_some() {
-            self.close_panel();
-        }
     }
 
     fn show_menu_wait(&self, text: &str) {
@@ -2397,14 +2307,10 @@ impl DesktopView {
         }
         if self.widgets.borrow().contains_key(&filename) {
             self.pending_edit.borrow_mut().take();
+            self.close_panel();
             self.select_only(&filename);
             self.anchor.replace(Some(filename.clone()));
-            let overlay = self.pending_overlay_edit.replace(false) && self.panel_open();
-            if overlay {
-                self.start_overlay_rename(&filename);
-            } else {
-                self.start_rename(&filename);
-            }
+            self.start_rename(&filename);
         }
     }
 
@@ -2897,7 +2803,6 @@ impl DesktopView {
                     }
                     Err(err) => {
                         eprintln!("hypr-desk: cannot create folder: {err}");
-                        view.pending_overlay_edit.set(false);
                         view.close_panel();
                         let (x, y) = view.pointer.get();
                         view.show_message("New Folder failed", &err.to_string(), x, y);
@@ -2930,7 +2835,6 @@ impl DesktopView {
                     }
                     Err(err) => {
                         eprintln!("hypr-desk: cannot create text file: {err}");
-                        view.pending_overlay_edit.set(false);
                         view.close_panel();
                         let (x, y) = view.pointer.get();
                         view.show_message("New Text File failed", &err.to_string(), x, y);
@@ -2953,6 +2857,35 @@ impl DesktopView {
         self.persistence.save_config_debounced(&config);
         self.clean_up();
         println!("hypr-desk: sort = {sort:?}");
+    }
+
+    fn toggle_labels(&self) {
+        let hidden = self.settings.borrow().hide_labels;
+        if let Some(host) = self.host.upgrade() {
+            host.set_hide_labels(!hidden);
+            return;
+        }
+        let config = {
+            let mut settings = self.settings.borrow_mut();
+            settings.hide_labels = !settings.hide_labels;
+            settings.config()
+        };
+        self.persistence.save_config_debounced(&config);
+        self.refresh();
+    }
+
+    fn set_cleanup_alignment(&self, alignment: CleanupAlignment) {
+        if let Some(host) = self.host.upgrade() {
+            host.set_cleanup_alignment(alignment);
+            return;
+        }
+        let config = {
+            let mut settings = self.settings.borrow_mut();
+            settings.cleanup_alignment = alignment;
+            settings.config()
+        };
+        self.persistence.save_config_debounced(&config);
+        self.clean_up();
     }
 
     fn selected_items(&self) -> Vec<DesktopItem> {
@@ -3010,12 +2943,10 @@ impl DesktopView {
         match page {
             MenuPage::Empty => {
                 self.menu_button("New Folder", false, |view| {
-                    view.pending_overlay_edit.set(true);
                     view.show_menu_wait("Creating New Folder…");
                     view.activate("view.new-folder", None);
                 });
                 self.menu_button("New Text File", false, |view| {
-                    view.pending_overlay_edit.set(true);
                     view.show_menu_wait("Creating New Text File…");
                     view.activate("view.new-text-file", None);
                 });
@@ -3025,6 +2956,7 @@ impl DesktopView {
                 self.menu_separator();
                 self.menu_submenu_button("Sort By", MenuPage::Sort);
                 self.menu_action_button("Clean Up", "view.clean-up");
+                self.menu_submenu_button("Clean Up Direction", MenuPage::CleanupDirection);
                 self.menu_submenu_button("Icon Size", MenuPage::IconSize);
                 self.menu_separator();
                 let hidden = self.settings.borrow().show_hidden;
@@ -3036,6 +2968,10 @@ impl DesktopView {
                     },
                     "app.toggle-hidden",
                 );
+                let hide_labels = self.settings.borrow().hide_labels;
+                self.menu_choice_button("Hide Labels", hide_labels, |view| {
+                    view.toggle_labels();
+                });
                 self.menu_action_button("Open Desktop Folder", "view.open-desktop");
             }
             MenuPage::Sort => {
@@ -3051,6 +2987,21 @@ impl DesktopView {
                     let action = action.to_string();
                     self.menu_choice_button(label, current == sort, move |view| {
                         view.activate(&action, None);
+                    });
+                }
+            }
+            MenuPage::CleanupDirection => {
+                self.menu_back_button(MenuPage::Empty);
+                self.menu_heading("Clean Up Direction");
+                let current = self.settings.borrow().cleanup_alignment;
+                for (alignment, label) in [
+                    (CleanupAlignment::Top, "Top"),
+                    (CleanupAlignment::Bottom, "Bottom"),
+                    (CleanupAlignment::Left, "Left"),
+                    (CleanupAlignment::Right, "Right"),
+                ] {
+                    self.menu_choice_button(label, current == alignment, move |view| {
+                        view.set_cleanup_alignment(alignment);
                     });
                 }
             }
@@ -3075,7 +3026,7 @@ impl DesktopView {
         self.open_panel(220);
         self.menu_action_button("Open", "view.open");
         self.menu_action_button("Open With…", "view.open-with");
-        self.menu_button("Rename", false, |view| view.rename_selected_overlay());
+        self.menu_button("Rename", true, |view| view.rename_selected());
         self.menu_action_button("Move to Trash", "view.trash");
         self.menu_separator();
         self.menu_action_button("Copy", "view.copy");
@@ -3132,23 +3083,10 @@ impl DesktopView {
             let dismiss = gtk::GestureClick::new();
             dismiss.connect_pressed(move |_, _, _, _| {
                 if let Some(view) = weak.upgrade() {
-                    if view.overlay_edit.borrow().is_some() {
-                        view.finish_overlay_rename(true);
-                    } else {
-                        view.close_panel();
-                    }
+                    view.close_panel();
                 }
             });
             scrim.add_controller(dismiss);
-
-            let weak = Rc::downgrade(self);
-            window.connect_is_active_notify(move |window| {
-                if window.is_active()
-                    && let Some(view) = weak.upgrade()
-                {
-                    view.focus_overlay_entry();
-                }
-            });
 
             let weak = Rc::downgrade(self);
             let keys = gtk::EventControllerKey::new();
@@ -3156,11 +3094,7 @@ impl DesktopView {
             keys.connect_key_pressed(move |_, key, _, _| {
                 if key == gdk::Key::Escape {
                     if let Some(view) = weak.upgrade() {
-                        if view.overlay_edit.borrow().is_some() {
-                            view.cancel_overlay_rename();
-                        } else {
-                            view.close_panel();
-                        }
+                        view.close_panel();
                     }
                     glib::Propagation::Stop
                 } else {
@@ -3218,8 +3152,6 @@ impl DesktopView {
         if !self.menu_open.replace(false) {
             return;
         }
-        self.pending_overlay_edit.set(false);
-        self.overlay_edit.borrow_mut().take();
         let window = self.menu_window.borrow_mut().take();
         self.menu_panel.borrow_mut().take();
         let weak = Rc::downgrade(self);
@@ -3229,6 +3161,7 @@ impl DesktopView {
                 window.destroy();
                 if let Some(view) = weak.upgrade()
                     && !view.panel_open()
+                    && view.editing.borrow().is_none()
                 {
                     view.focus_desktop();
                 }
@@ -3311,8 +3244,11 @@ impl DesktopView {
         text.set_hexpand(true);
 
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        row.append(&check);
+        row.set_halign(Align::Fill);
+        row.set_valign(Align::Center);
+        row.set_hexpand(true);
         row.append(&text);
+        row.append(&check);
 
         let button = gtk::Button::new();
         button.add_css_class("desk-menu-item");
@@ -3520,7 +3456,19 @@ impl GridGeometry {
             label_height,
             font_size,
             padding,
+            selection_padding: 8,
+            name_max_chars: 24,
+            name_ellipsis: NameEllipsis::End,
+            show_labels: true,
         }
+    }
+
+    fn set_labels_hidden(&mut self, height: i32, padding: i32) {
+        self.show_labels = false;
+        self.label_height = 0;
+        self.cell_h = self.icon_size + 6 + (self.icon_size / 8).max(8) * 2;
+        let usable_h = (height - padding * 2).max(self.cell_h);
+        self.rows = (usable_h / self.cell_h).max(1) as usize;
     }
 
     fn position(&self, column: usize, row: usize) -> (i32, i32) {
@@ -3530,8 +3478,17 @@ impl GridGeometry {
         )
     }
 
-    fn cell_for_index(&self, index: usize) -> (usize, usize) {
-        (index % self.columns, index / self.columns)
+    fn cell_for_index(&self, index: usize, alignment: CleanupAlignment) -> (usize, usize) {
+        let capacity = (self.columns * self.rows).max(1);
+        let page = index / capacity;
+        let slot = index % capacity;
+        let (column, row) = match alignment {
+            CleanupAlignment::Top => (slot % self.columns, slot / self.columns),
+            CleanupAlignment::Bottom => (slot % self.columns, self.rows - 1 - slot / self.columns),
+            CleanupAlignment::Left => (slot / self.rows, slot % self.rows),
+            CleanupAlignment::Right => (self.columns - 1 - slot / self.rows, slot % self.rows),
+        };
+        (column, page * self.rows + row)
     }
 
     fn page_of(&self, row: usize) -> usize {
@@ -3554,6 +3511,9 @@ fn compute_assignments(
     geometry: &GridGeometry,
     stored: &HashMap<String, [i32; 2]>,
     reserved: &HashSet<String>,
+    alignment: CleanupAlignment,
+    previous: Option<&GridGeometry>,
+    compact_page_zero: bool,
 ) -> (AssignmentMap, FixedPositionList) {
     let mut assigned = HashMap::new();
     let mut occupied = HashSet::new();
@@ -3567,6 +3527,13 @@ fn compute_assignments(
         }
         let cell = (position[0] as usize, position[1] as usize);
         if cell.0 >= geometry.columns {
+            continue;
+        }
+        if compact_page_zero
+            && let Some(previous) = previous
+            && cell.1 < previous.rows
+            && cell.1 >= geometry.rows
+        {
             continue;
         }
         if occupied.insert(cell) {
@@ -3593,7 +3560,7 @@ fn compute_assignments(
             continue;
         }
         loop {
-            let cell = geometry.cell_for_index(index);
+            let cell = geometry.cell_for_index(index, alignment);
             index += 1;
             if occupied.insert(cell) {
                 assigned.insert(item.filename.clone(), cell);
@@ -3623,9 +3590,29 @@ fn item_widget(item: &DesktopItem, geometry: &GridGeometry) -> ItemWidget {
     let image = gtk::Image::from_gicon(&item.icon);
     image.set_pixel_size(geometry.icon_size);
     image.set_halign(Align::Center);
-    image.set_valign(Align::End);
+    image.set_valign(if geometry.show_labels {
+        Align::End
+    } else {
+        Align::Center
+    });
 
-    let label = gtk::Label::new(Some(&item.name));
+    let inner_width = (geometry.cell_w - geometry.selection_padding * 2).max(32);
+    let char_width = ((geometry.font_size * 7) / 12).max(6);
+    let line_chars = ((inner_width - 20) / char_width).max(4);
+    let effective_max_chars = if geometry.name_max_chars > 0 {
+        geometry.name_max_chars.min((line_chars * 2 - 4).max(8))
+    } else {
+        0
+    };
+    let display_name = shorten_display_name(
+        &item.name,
+        &item.filename,
+        item.is_dir,
+        item.content_type == "application/x-desktop",
+        effective_max_chars,
+        geometry.name_ellipsis,
+    );
+    let label = gtk::Label::new(Some(&display_name));
     label.add_css_class("desk-label");
     let attributes = pango::AttrList::new();
     attributes.insert(pango::AttrSize::new(geometry.font_size * pango::SCALE));
@@ -3633,38 +3620,156 @@ fn item_widget(item: &DesktopItem, geometry: &GridGeometry) -> ItemWidget {
     label.set_wrap(true);
     label.set_wrap_mode(pango::WrapMode::WordChar);
     label.set_lines(2);
-    label.set_ellipsize(pango::EllipsizeMode::End);
+    label.set_ellipsize(pango::EllipsizeMode::None);
     label.set_justify(gtk::Justification::Center);
     label.set_halign(Align::Center);
     label.set_valign(Align::Start);
-    label.set_max_width_chars(((geometry.cell_w - 12) / 7).max(4));
-    label.set_size_request(geometry.cell_w - 10, geometry.label_height);
+    label.set_max_width_chars(line_chars);
+    label.set_size_request(inner_width - 10, geometry.label_height);
+    label.set_visible(geometry.show_labels);
+
+    let label_slot_size = (inner_width - 10, geometry.label_height);
+    let label_slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    label_slot.set_size_request(label_slot_size.0, label_slot_size.1);
+    label_slot.set_halign(Align::Center);
+    label_slot.set_valign(Align::Start);
+    label_slot.set_overflow(gtk::Overflow::Hidden);
+    label_slot.set_visible(geometry.show_labels);
+    label_slot.append(&label);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    content.add_css_class("desk-item");
+    content.set_size_request(
+        (geometry.cell_w - geometry.selection_padding * 2).max(32),
+        (geometry.cell_h - geometry.selection_padding * 2).max(32),
+    );
+    content.set_halign(Align::Center);
+    content.set_valign(Align::Start);
     content.append(&image);
-    content.append(&label);
-    content.set_size_request(geometry.cell_w, geometry.cell_h);
+    content.append(&label_slot);
+    content.set_margin_start(geometry.selection_padding);
+    content.set_margin_end(geometry.selection_padding);
+    content.set_margin_top(geometry.selection_padding);
+    content.set_margin_bottom(geometry.selection_padding);
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.add_css_class("desk-item");
+    root.set_size_request(geometry.cell_w, geometry.cell_h);
+    root.set_halign(Align::Start);
+    root.set_valign(Align::Start);
+    root.append(&content);
 
     ItemWidget {
-        root: content,
+        root,
         image,
         label,
+        label_slot,
+        label_slot_size,
+        labels_visible: geometry.show_labels,
+        full_name: item.name.clone(),
         fingerprint: item_fingerprint(item, geometry),
         is_image: item.is_image,
         thumbnail_applied: Cell::new(false),
     }
 }
 
+fn valid_new_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.chars().any(char::is_control)
+}
+
+fn shorten_display_name(
+    display_name: &str,
+    filename: &str,
+    is_dir: bool,
+    is_desktop: bool,
+    max_chars: i32,
+    ellipsis: NameEllipsis,
+) -> String {
+    if max_chars <= 0 {
+        return display_name.to_string();
+    }
+    let (display_stem, suffix) = if is_dir || is_desktop {
+        (display_name.to_string(), String::new())
+    } else {
+        let (_, file_suffix) = split_file_name(filename);
+        if !file_suffix.is_empty() && display_name.ends_with(&file_suffix) {
+            (
+                display_name
+                    .strip_suffix(&file_suffix)
+                    .unwrap_or(display_name)
+                    .to_string(),
+                file_suffix,
+            )
+        } else {
+            (display_name.to_string(), String::new())
+        }
+    };
+    let limit = max_chars as usize;
+    if display_name.chars().count() <= limit {
+        return display_name.to_string();
+    }
+    let suffix_len = suffix.chars().count();
+    let dots = 1;
+    let marker = '…';
+    let stem_budget = limit.saturating_sub(suffix_len + dots).max(1);
+    let stem_chars: Vec<char> = display_stem.chars().collect();
+    match ellipsis {
+        NameEllipsis::End => {
+            let shortened: String = stem_chars.iter().take(stem_budget).collect();
+            let suffix = suffix.strip_prefix('.').unwrap_or(&suffix);
+            format!("{shortened}{marker}{suffix}")
+        }
+        NameEllipsis::Middle => {
+            let take = stem_budget.min(stem_chars.len());
+            let left = take.div_ceil(2);
+            let right = take.saturating_sub(left);
+            let mut text = stem_chars.iter().take(left).collect::<String>();
+            text.push(marker);
+            if right > 0 {
+                text.extend(stem_chars.iter().skip(stem_chars.len() - right));
+            }
+            format!("{text}{suffix}")
+        }
+    }
+}
+
+fn split_file_name(filename: &str) -> (String, String) {
+    const COMPOUND: &[&str] = &[
+        ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz", ".tar.lz4",
+    ];
+    for suffix in COMPOUND {
+        if filename.len() > suffix.len() && filename.ends_with(suffix) {
+            let stem = &filename[..filename.len() - suffix.len()];
+            return (stem.to_string(), (*suffix).to_string());
+        }
+    }
+    if let Some((stem, suffix)) = filename.rsplit_once('.')
+        && !stem.is_empty()
+        && !suffix.is_empty()
+    {
+        return (stem.to_string(), format!(".{suffix}"));
+    }
+    (filename.to_string(), String::new())
+}
+
 fn item_fingerprint(item: &DesktopItem, geometry: &GridGeometry) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}",
         item.name,
         item.is_image,
         item.size,
         item.modified_usec,
         geometry.icon_size,
-        geometry.font_size
+        geometry.font_size,
+        geometry.cell_w,
+        geometry.cell_h,
+        geometry.selection_padding,
+        geometry.name_max_chars,
+        geometry.name_ellipsis,
+        geometry.show_labels
     )
 }
 
@@ -3740,14 +3845,8 @@ fn current_modifiers() -> gdk::ModifierType {
 }
 
 fn stem_range(filename: &str) -> (usize, usize) {
-    let path = Path::new(filename);
-    match path.file_stem() {
-        Some(stem) => {
-            let length = stem.to_string_lossy().chars().count();
-            (0, length)
-        }
-        None => (0, filename.chars().count()),
-    }
+    let (stem, _) = split_file_name(filename);
+    (0, stem.chars().count())
 }
 
 fn unique_new_name(dir: &Path, base: &str, extension: Option<&str>) -> String {
@@ -3815,6 +3914,164 @@ mod tests {
         assert_eq!(geometry.page_of(geometry.rows), 1);
         assert_eq!(geometry.page_position(0, geometry.rows, 1), Some((16, 16)));
         assert_eq!(geometry.page_position(0, 0, 1), None);
+    }
+
+    #[test]
+    fn hiding_labels_reclaims_the_full_grid_height() {
+        let mut geometry = GridGeometry::new(1920, 1172, 96, 12, 32);
+        let rows_with_labels = geometry.rows;
+        geometry.set_labels_hidden(1172, 32);
+        assert!(!geometry.show_labels);
+        assert_eq!(geometry.label_height, 0);
+        assert_eq!(geometry.rows, 8);
+        assert!(geometry.rows > rows_with_labels);
+    }
+
+    fn test_item(name: &str) -> DesktopItem {
+        DesktopItem {
+            file: gio::File::for_path(format!("/tmp/{name}")),
+            filename: name.to_string(),
+            name: name.to_string(),
+            sort_key: name.to_string(),
+            content_type: "text/plain".to_string(),
+            icon: gio::ThemedIcon::new("text-x-generic").upcast(),
+            is_hidden: false,
+            is_dir: false,
+            size: 0,
+            modified: 0,
+            modified_usec: 0,
+            thumbnail_path: None,
+            thumbnail_valid: false,
+            is_image: false,
+        }
+    }
+
+    #[test]
+    fn shrinking_the_grid_rehomes_page_one_overflow() {
+        let items = vec![test_item("a.txt"), test_item("b.txt"), test_item("c.txt")];
+        let mut previous = GridGeometry::new(1920, 1172, 96, 12, 32);
+        previous.columns = 2;
+        previous.rows = 3;
+        let mut geometry = previous;
+        geometry.rows = 2;
+        let stored = HashMap::from([
+            ("a.txt".to_string(), [0, 0]),
+            ("b.txt".to_string(), [0, 1]),
+            ("c.txt".to_string(), [0, 2]),
+        ]);
+        let (assignments, fixes) = compute_assignments(
+            &items,
+            &geometry,
+            &stored,
+            &HashSet::new(),
+            CleanupAlignment::Top,
+            Some(&previous),
+            true,
+        );
+        assert_eq!(assignments["a.txt"], (0, 0));
+        assert_eq!(assignments["b.txt"], (0, 1));
+        assert_eq!(assignments["c.txt"], (1, 0));
+        assert_eq!(geometry.page_of(assignments["c.txt"].1), 0);
+        assert_eq!(fixes, vec![("c.txt".to_string(), [1, 0])]);
+    }
+
+    #[test]
+    fn rejects_unsafe_rename_input() {
+        assert!(valid_new_name("notes.txt"));
+        assert!(valid_new_name("with space.txt"));
+        assert!(!valid_new_name(""));
+        assert!(!valid_new_name("."));
+        assert!(!valid_new_name(".."));
+        assert!(!valid_new_name("../escape"));
+        assert!(!valid_new_name("line\nbreak"));
+        assert!(!valid_new_name("tab\tname"));
+    }
+
+    #[test]
+    fn shortens_names_without_cutting_extensions() {
+        assert_eq!(
+            shorten_display_name(
+                "abcdefghijklmnopqrstuvwxyz.txt",
+                "abcdefghijklmnopqrstuvwxyz.txt",
+                false,
+                false,
+                12,
+                NameEllipsis::End,
+            ),
+            "abcdefg…txt"
+        );
+        assert_eq!(
+            shorten_display_name(
+                "abcdefghijklmnopqrstuvwxyz.txt",
+                "abcdefghijklmnopqrstuvwxyz.txt",
+                false,
+                false,
+                12,
+                NameEllipsis::Middle,
+            ),
+            "abcd…xyz.txt"
+        );
+        assert_eq!(
+            shorten_display_name(
+                "archive.tar.gz",
+                "archive.tar.gz",
+                false,
+                false,
+                12,
+                NameEllipsis::End,
+            ),
+            "arch…tar.gz"
+        );
+        assert_eq!(
+            shorten_display_name(
+                "short.txt",
+                "short.txt",
+                false,
+                false,
+                24,
+                NameEllipsis::End
+            ),
+            "short.txt"
+        );
+        assert_eq!(
+            shorten_display_name("short.txt", "short.txt", false, false, 0, NameEllipsis::End),
+            "short.txt"
+        );
+    }
+
+    #[test]
+    fn split_file_name_recognises_compound_extensions() {
+        assert_eq!(
+            split_file_name("archive.tar.gz"),
+            ("archive".to_string(), ".tar.gz".to_string())
+        );
+        assert_eq!(
+            split_file_name(".hidden"),
+            (".hidden".to_string(), String::new())
+        );
+        assert_eq!(
+            split_file_name("notes.txt"),
+            ("notes".to_string(), ".txt".to_string())
+        );
+    }
+
+    #[test]
+    fn cleanup_directions_fill_the_expected_cells() {
+        let mut geometry = GridGeometry::new(1920, 1172, 96, 12, 16);
+        geometry.columns = 2;
+        geometry.rows = 2;
+        assert_eq!(geometry.cell_for_index(0, CleanupAlignment::Top), (0, 0));
+        assert_eq!(geometry.cell_for_index(1, CleanupAlignment::Top), (1, 0));
+        assert_eq!(geometry.cell_for_index(2, CleanupAlignment::Top), (0, 1));
+        assert_eq!(geometry.cell_for_index(0, CleanupAlignment::Bottom), (0, 1));
+        assert_eq!(geometry.cell_for_index(1, CleanupAlignment::Bottom), (1, 1));
+        assert_eq!(geometry.cell_for_index(2, CleanupAlignment::Bottom), (0, 0));
+        assert_eq!(geometry.cell_for_index(0, CleanupAlignment::Left), (0, 0));
+        assert_eq!(geometry.cell_for_index(1, CleanupAlignment::Left), (0, 1));
+        assert_eq!(geometry.cell_for_index(2, CleanupAlignment::Left), (1, 0));
+        assert_eq!(geometry.cell_for_index(0, CleanupAlignment::Right), (1, 0));
+        assert_eq!(geometry.cell_for_index(1, CleanupAlignment::Right), (1, 1));
+        assert_eq!(geometry.cell_for_index(2, CleanupAlignment::Right), (0, 0));
     }
 
     #[test]

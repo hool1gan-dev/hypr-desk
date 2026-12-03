@@ -21,6 +21,22 @@ pub const MAX_LABEL_FONT_SIZE: i32 = 24;
 pub const DEFAULT_GRID_PADDING: i32 = 16;
 pub const MIN_GRID_PADDING: i32 = 0;
 pub const MAX_GRID_PADDING: i32 = 64;
+pub const DEFAULT_MENU_TRANSPARENCY: i32 = 50;
+pub const MIN_MENU_TRANSPARENCY: i32 = 0;
+pub const MAX_MENU_TRANSPARENCY: i32 = 90;
+pub const DEFAULT_MENU_BORDER_OPACITY: i32 = 100;
+pub const MIN_MENU_BORDER_OPACITY: i32 = 0;
+pub const MAX_MENU_BORDER_OPACITY: i32 = 100;
+pub const DEFAULT_MENU_BORDER_WIDTH: i32 = 1;
+pub const MIN_MENU_BORDER_WIDTH: i32 = 0;
+pub const MAX_MENU_BORDER_WIDTH: i32 = 4;
+pub const DEFAULT_SELECTION_PADDING: i32 = 8;
+pub const MIN_SELECTION_PADDING: i32 = 0;
+pub const MAX_SELECTION_PADDING: i32 = 24;
+pub const DEFAULT_NAME_MAX_CHARS: i32 = 24;
+pub const MAX_NAME_MAX_CHARS: i32 = 64;
+pub const DEFAULT_LABEL_MIN_ICON_SIZE: i32 = 48;
+pub const MAX_LABEL_MIN_ICON_SIZE: i32 = 160;
 
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 const MAX_LAYOUT_BYTES: u64 = 8 * 1024 * 1024;
@@ -37,6 +53,24 @@ pub enum SortMode {
     Kind,
     Modified,
     Size,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NameEllipsis {
+    #[default]
+    End,
+    Middle,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CleanupAlignment {
+    #[default]
+    Top,
+    Bottom,
+    Left,
+    Right,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -96,6 +130,24 @@ pub struct Config {
     pub monitors: Monitors,
     #[serde(default = "default_grid_padding")]
     pub grid_padding: i32,
+    #[serde(default = "default_menu_transparency")]
+    pub menu_transparency: i32,
+    #[serde(default = "default_menu_border_opacity")]
+    pub menu_border_opacity: i32,
+    #[serde(default = "default_menu_border_width")]
+    pub menu_border_width: i32,
+    #[serde(default = "default_selection_padding")]
+    pub selection_padding: i32,
+    #[serde(default = "default_name_max_chars")]
+    pub name_max_chars: i32,
+    #[serde(default)]
+    pub name_ellipsis: NameEllipsis,
+    #[serde(default)]
+    pub cleanup_alignment: CleanupAlignment,
+    #[serde(default = "default_label_min_icon_size")]
+    pub label_min_icon_size: i32,
+    #[serde(default)]
+    pub hide_labels: bool,
 }
 
 impl Default for Config {
@@ -107,6 +159,15 @@ impl Default for Config {
             sort: SortMode::Name,
             monitors: Monitors::Primary,
             grid_padding: DEFAULT_GRID_PADDING,
+            menu_transparency: DEFAULT_MENU_TRANSPARENCY,
+            menu_border_opacity: DEFAULT_MENU_BORDER_OPACITY,
+            menu_border_width: DEFAULT_MENU_BORDER_WIDTH,
+            selection_padding: DEFAULT_SELECTION_PADDING,
+            name_max_chars: DEFAULT_NAME_MAX_CHARS,
+            name_ellipsis: NameEllipsis::End,
+            cleanup_alignment: CleanupAlignment::Top,
+            label_min_icon_size: DEFAULT_LABEL_MIN_ICON_SIZE,
+            hide_labels: false,
         }
     }
 }
@@ -118,6 +179,20 @@ impl Config {
             .label_font_size
             .clamp(MIN_LABEL_FONT_SIZE, MAX_LABEL_FONT_SIZE);
         self.grid_padding = self.grid_padding.clamp(MIN_GRID_PADDING, MAX_GRID_PADDING);
+        self.menu_transparency = self
+            .menu_transparency
+            .clamp(MIN_MENU_TRANSPARENCY, MAX_MENU_TRANSPARENCY);
+        self.menu_border_opacity = self
+            .menu_border_opacity
+            .clamp(MIN_MENU_BORDER_OPACITY, MAX_MENU_BORDER_OPACITY);
+        self.menu_border_width = self
+            .menu_border_width
+            .clamp(MIN_MENU_BORDER_WIDTH, MAX_MENU_BORDER_WIDTH);
+        self.selection_padding = self
+            .selection_padding
+            .clamp(MIN_SELECTION_PADDING, MAX_SELECTION_PADDING);
+        self.name_max_chars = self.name_max_chars.clamp(0, MAX_NAME_MAX_CHARS);
+        self.label_min_icon_size = self.label_min_icon_size.clamp(0, MAX_LABEL_MIN_ICON_SIZE);
     }
 }
 
@@ -136,6 +211,15 @@ pub struct Settings {
     pub sort: SortMode,
     pub monitors: Monitors,
     pub grid_padding: i32,
+    pub menu_transparency: i32,
+    pub menu_border_opacity: i32,
+    pub menu_border_width: i32,
+    pub selection_padding: i32,
+    pub name_max_chars: i32,
+    pub name_ellipsis: NameEllipsis,
+    pub cleanup_alignment: CleanupAlignment,
+    pub label_min_icon_size: i32,
+    pub hide_labels: bool,
     pub positions: HashMap<String, HashMap<String, [i32; 2]>>,
 }
 
@@ -154,6 +238,15 @@ impl Settings {
             sort: config.sort,
             monitors: config.monitors,
             grid_padding: config.grid_padding,
+            menu_transparency: config.menu_transparency,
+            menu_border_opacity: config.menu_border_opacity,
+            menu_border_width: config.menu_border_width,
+            selection_padding: config.selection_padding,
+            name_max_chars: config.name_max_chars,
+            name_ellipsis: config.name_ellipsis,
+            cleanup_alignment: config.cleanup_alignment,
+            label_min_icon_size: config.label_min_icon_size,
+            hide_labels: config.hide_labels,
             positions: layout.positions,
         }
     }
@@ -166,12 +259,45 @@ impl Settings {
             sort: self.sort,
             monitors: self.monitors.clone(),
             grid_padding: self.grid_padding,
+            menu_transparency: self.menu_transparency,
+            menu_border_opacity: self.menu_border_opacity,
+            menu_border_width: self.menu_border_width,
+            selection_padding: self.selection_padding,
+            name_max_chars: self.name_max_chars,
+            name_ellipsis: self.name_ellipsis,
+            cleanup_alignment: self.cleanup_alignment,
+            label_min_icon_size: self.label_min_icon_size,
+            hide_labels: self.hide_labels,
         }
     }
 
     pub fn clamp_icon_size(size: i32) -> i32 {
         size.clamp(MIN_ICON_SIZE, MAX_ICON_SIZE)
     }
+}
+
+fn default_menu_transparency() -> i32 {
+    DEFAULT_MENU_TRANSPARENCY
+}
+
+fn default_menu_border_opacity() -> i32 {
+    DEFAULT_MENU_BORDER_OPACITY
+}
+
+fn default_menu_border_width() -> i32 {
+    DEFAULT_MENU_BORDER_WIDTH
+}
+
+fn default_selection_padding() -> i32 {
+    DEFAULT_SELECTION_PADDING
+}
+
+fn default_name_max_chars() -> i32 {
+    DEFAULT_NAME_MAX_CHARS
+}
+
+fn default_label_min_icon_size() -> i32 {
+    DEFAULT_LABEL_MIN_ICON_SIZE
 }
 
 fn default_icon_size() -> i32 {

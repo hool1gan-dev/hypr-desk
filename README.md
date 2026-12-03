@@ -13,9 +13,9 @@ icons without giving up my compositor.
 
 ## Status
 
-`0.1.1` — first public release of a personal project. It has been tested only on
-the machine and setup described below. Other wlr-layer-shell compositors may
-work, but they are not supported.
+`0.2.0` — appearance-focused release of a personal project. It has been tested
+only on the machine and setup described below. Other wlr-layer-shell compositors
+may work, but they are not supported.
 
 ## Tested on
 
@@ -58,6 +58,11 @@ readers, or desktops other than mine. Expect rough edges if your setup differs.
   hidden-file toggle.
 - `config.toml` settings with live reload; `layout.json` stores positions only.
 - Multi-monitor: `primary`, `all`, or an explicit connector list, with hotplug.
+- Configurable right-click menu transparency, border opacity, and border width.
+- Configurable selection-glow padding.
+- Filename shortening with a maximum length and end/middle ellipsis; file
+  extensions, including `.tar.gz`, are preserved.
+- Clean Up alignment: top, bottom, left, or right.
 - Optional Noctalia palette theming, live wallpaper updates, and frosted menu
   blur through GTK's `backdrop-filter`.
 
@@ -155,10 +160,35 @@ sort = "name"           # name | kind | modified | size
 monitors = "primary"    # primary | all | ["eDP-1", "HDMI-A-1"]
                         # "primary" means the first monitor reported by GDK;
                         # an unmatched connector list falls back to it with a warning.
+
+menu_transparency = 50       # 0..90 percent transparent
+menu_border_opacity = 100    # 0..100 percent of the themed border colour
+menu_border_width = 1        # 0..4 pixels
+selection_padding = 8        # 0..24 pixels around the selection glow
+name_max_chars = 24          # 0 disables shortening
+name_ellipsis = "end"        # end | middle
+label_min_icon_size = 48     # hide labels below this icon size
+hide_labels = false          # true hides labels at every icon size
+cleanup_alignment = "top"    # top | bottom | left | right
 ```
 
 Changes are picked up automatically. The context menu and CLI also write this
 file.
+
+`name_max_chars` is an upper limit. At small icon sizes the visible name may be
+shortened further so that the label stays within two lines and the file
+extension remains visible.
+
+Labels are hidden below `label_min_icon_size`. Setting `hide_labels = true`
+hides them at every icon size; setting it back to `false` restores the size
+threshold behaviour.
+
+`selection_padding` is capped by the available cell spacing at small icon
+sizes so the icon and label cannot overflow the selection cell. The default
+8px is unaffected at the default icon size.
+
+Changing icon size, label size, or grid padding rehomes icons that no longer
+fit on the first page into free cells there and saves the corrected positions.
 
 `layout.json` in the same directory stores per-monitor cell positions and is
 managed by the app. It is written atomically; you do not need to edit it by hand.
@@ -177,11 +207,12 @@ hypr-desk reload
 - Click to select; Ctrl+click toggles; Shift+click selects a range.
 - Drag on empty canvas to rubber-band select.
 - Double-click or Enter opens the selection.
-- F2 renames; Delete moves to trash.
+- F2 and right-click Rename edit the filename inline; Delete moves to trash.
 - Ctrl+A selects all; Ctrl+C/Ctrl+X/Ctrl+V copy, cut, and paste.
 - Arrow keys move the selection focus.
-- Right-click empty space for New Folder/New Text File, Sort By, Clean Up, Icon
-  Size, hidden files, and Open Desktop Folder.
+- Right-click empty space for New Folder/New Text File, Sort By, Clean Up,
+  Clean Up Direction, Icon Size, hidden files, Hide Labels, and Open Desktop
+  Folder.
 - Right-click an item for Open, Open With, Rename, Move to Trash, Copy, Cut, and
   Properties.
 

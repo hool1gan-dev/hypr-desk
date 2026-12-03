@@ -9,7 +9,7 @@ use gtk::glib;
 use gtk::prelude::*;
 
 use crate::model::{DesktopModel, desktop_dir};
-use crate::persist::{Monitors, Persistence, Settings, SortMode};
+use crate::persist::{CleanupAlignment, Monitors, Persistence, Settings, SortMode};
 use crate::thumbnails::ThumbnailService;
 use crate::transfer::TransferManager;
 use crate::trust::TrustStore;
@@ -27,6 +27,7 @@ pub struct AppState {
     pub transfers: Rc<TransferManager>,
     pub trust: Rc<TrustStore>,
     pub thumbnails: Rc<ThumbnailService>,
+    appearance: RefCell<Option<gtk::CssProvider>>,
     app: RefCell<Option<gtk::Application>>,
     views: RefCell<HashMap<String, Rc<DesktopView>>>,
     windows: RefCell<HashMap<String, WindowEntry>>,
@@ -46,6 +47,7 @@ impl AppState {
             transfers: TransferManager::new(),
             trust: TrustStore::new(),
             thumbnails: ThumbnailService::new(),
+            appearance: RefCell::new(None),
             app: RefCell::new(None),
             views: RefCell::new(HashMap::new()),
             windows: RefCell::new(HashMap::new()),
@@ -61,6 +63,18 @@ impl AppState {
 
     pub fn start(self: &Rc<Self>, app: &gtk::Application) {
         *self.app.borrow_mut() = Some(app.clone());
+        if self.appearance.borrow().is_none() {
+            let provider = gtk::CssProvider::new();
+            if let Some(display) = gdk::Display::default() {
+                gtk::style_context_add_provider_for_display(
+                    &display,
+                    &provider,
+                    gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
+                );
+            }
+            *self.appearance.borrow_mut() = Some(provider);
+        }
+        self.apply_appearance();
         let weak = Rc::downgrade(self);
         self.persistence.set_error_sink(Rc::new(move |message| {
             if let Some(state) = weak.upgrade() {
@@ -210,6 +224,19 @@ impl AppState {
         *self.config_reload_source.borrow_mut() = Some(id);
     }
 
+    fn apply_appearance(&self) {
+        let settings = self.settings.borrow();
+        let background_alpha = (100 - settings.menu_transparency) as f64 / 100.0;
+        let border_alpha = settings.menu_border_opacity as f64 / 100.0;
+        let css = format!(
+            ".desk-menu {{\n  background-color: alpha(@desk_theme_surface_container, {background_alpha:.3});\n  border-width: {}px;\n  border-style: solid;\n  border-color: alpha(@desk_theme_outline, {border_alpha:.3});\n}}\n",
+            settings.menu_border_width
+        );
+        if let Some(provider) = self.appearance.borrow().as_ref() {
+            provider.load_from_string(&css);
+        }
+    }
+
     fn reload_config(self: &Rc<Self>) {
         let Some(mut config) = self.persistence.reload_config() else {
             return;
@@ -229,9 +256,19 @@ impl AppState {
             settings.sort = config.sort;
             settings.monitors = config.monitors;
             settings.grid_padding = config.grid_padding;
+            settings.menu_transparency = config.menu_transparency;
+            settings.menu_border_opacity = config.menu_border_opacity;
+            settings.menu_border_width = config.menu_border_width;
+            settings.selection_padding = config.selection_padding;
+            settings.name_max_chars = config.name_max_chars;
+            settings.name_ellipsis = config.name_ellipsis;
+            settings.cleanup_alignment = config.cleanup_alignment;
+            settings.label_min_icon_size = config.label_min_icon_size;
+            settings.hide_labels = config.hide_labels;
             previous_monitors
         };
 
+        self.apply_appearance();
         let monitors_changed = previous_monitors != self.settings.borrow().monitors;
         if monitors_changed {
             self.sync_monitors();
@@ -280,6 +317,31 @@ impl AppState {
             cleaned = true;
         }
         cleaned
+    }
+
+    pub fn set_cleanup_alignment(&self, alignment: CleanupAlignment) {
+        let config = {
+            let mut settings = self.settings.borrow_mut();
+            settings.cleanup_alignment = alignment;
+            settings.config()
+        };
+        self.persistence.save_config_debounced(&config);
+        let views: Vec<Rc<DesktopView>> = self.views.borrow().values().cloned().collect();
+        for view in views {
+            view.clean_up();
+        }
+        println!("hypr-desk: cleanup alignment = {alignment:?}");
+    }
+
+    pub fn set_hide_labels(&self, hide: bool) {
+        let config = {
+            let mut settings = self.settings.borrow_mut();
+            settings.hide_labels = hide;
+            settings.config()
+        };
+        self.persistence.save_config_debounced(&config);
+        self.refresh_views();
+        println!("hypr-desk: hide labels = {hide}");
     }
 
     pub fn set_sort(&self, sort: SortMode) {

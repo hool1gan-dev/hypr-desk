@@ -88,14 +88,11 @@
     background-color: @desk_theme_primary;
 }
 
-.desk-rename-overlay .desk-rename-entry {
+.desk-rename-entry {
     background-color: alpha(@desk_theme_surface, 0.97);
     color: @desk_theme_on_surface;
     border: 1px solid @desk_theme_outline;
-}
-
-.desk-rename-overlay .desk-rename-entry.error {
-    border-color: @desk_theme_error;
+    border-radius: 4px;
 }
 
 .desk-rename-entry.error {
