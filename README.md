@@ -101,9 +101,30 @@ Alternatively, copy `packaging/dev.hyprdesk.HyprDesk.desktop` to
 `~/.config/autostart/dev.hyprdesk.HyprDesk.desktop` if your session uses XDG
 autostart.
 
-No Hyprland layer rule is required. The desktop surface declares its own
-namespace, layer, keyboard mode, and exclusive zone. Menu blur comes from GTK's
-`backdrop-filter`, not a compositor layer rule.
+The desktop surface declares its own namespace, layer, keyboard mode, and
+exclusive zone.
+
+Menu blur itself comes from GTK's `backdrop-filter`. On some Hyprland builds the
+blur can bleed past the menu's rounded box because the layer surface includes
+transparent pixels. If that happens, add this optional rule:
+
+```lua
+hl.layer_rule({
+    name = "hypr-desk-menu-blur",
+    match = { namespace = "^hypr-desk-menu$" },
+    blur = true,
+    ignore_alpha = 0.2
+})
+```
+
+Then reload Hyprland:
+
+```sh
+hyprctl reload
+```
+
+`ignore_alpha` is the setting that keeps the blur inside the visible menu
+surface. If it still bleeds, try `0.1` or `0.3`.
 
 ## Configuration
 

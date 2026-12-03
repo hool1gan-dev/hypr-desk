@@ -44,8 +44,29 @@ restarting the app.
 
 GTK 4.24 uses the compositor's `ext-background-effect-v1` support for
 `backdrop-filter`. The generated menu CSS requests `blur(24px)`, so Hyprland
-blurs behind the menu using its existing blur settings. No Hyprland layer rule
-is needed; if you added one for `hypr-desk-menu`, it can be removed.
+blurs behind the menu using its existing blur settings.
+
+On some Hyprland builds the blur can bleed past the menu's rounded box because
+the layer surface includes transparent pixels. If that happens, add this
+optional layer rule:
+
+```lua
+hl.layer_rule({
+    name = "hypr-desk-menu-blur",
+    match = { namespace = "^hypr-desk-menu$" },
+    blur = true,
+    ignore_alpha = 0.2
+})
+```
+
+Reload Hyprland after adding it:
+
+```sh
+hyprctl reload
+```
+
+`ignore_alpha` is what keeps the blur inside the visible menu surface. Tune it
+between `0.1` and `0.3` if needed.
 
 ## Verify
 
