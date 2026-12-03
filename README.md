@@ -74,10 +74,22 @@ readers, or desktops other than mine. Expect rough edges if your setup differs.
 cargo build --release --locked
 ```
 
-Install the binary:
+Install the binary into `~/.local/bin`:
 
 ```sh
-cargo install --path . --locked
+cargo install --path . --locked --root ~/.local
+```
+
+Alternatively, after building:
+
+```sh
+install -Dm755 target/release/hypr-desk ~/.local/bin/hypr-desk
+```
+
+Make sure `~/.local/bin` is in your `PATH`:
+
+```sh
+command -v hypr-desk
 ```
 
 ## Run
@@ -96,6 +108,9 @@ If your Hyprland config uses Lua, add it to the autostart section:
 ```lua
 hl.exec_cmd("hypr-desk")
 ```
+
+If Hyprland's startup environment does not contain `~/.local/bin`, use the
+absolute path to the installed binary instead.
 
 Alternatively, copy `packaging/dev.hyprdesk.HyprDesk.desktop` to
 `~/.config/autostart/dev.hyprdesk.HyprDesk.desktop` if your session uses XDG
