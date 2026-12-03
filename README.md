@@ -13,7 +13,7 @@ icons without giving up my compositor.
 
 ## Status
 
-`0.1.0` — first public release of a personal project. It has been tested only on
+`0.1.1` — first public release of a personal project. It has been tested only on
 the machine and setup described below. Other wlr-layer-shell compositors may
 work, but they are not supported.
 
