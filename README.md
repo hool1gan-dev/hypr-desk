@@ -1,21 +1,22 @@
 # hypr-desk
 
-> **Personal, vibe-coded project.** This is my own desktop-icons experiment for
-> Linux. It is not a product, it is not professionally maintained, and it is
-> not intended for production or critical systems. I am not a software
-> developer: the code was generated with AI coding agents under my direction,
-> and I checked it mainly by using it. Treat it as experimental software and
-> use it at your own risk.
+> **Personal project, written with AI.** The code was written by AI coding
+> agents under my direction. I set the requirements, supervised the work, and
+> tested the result on my own desktop. I use it daily and share it because
+> others may find it useful.
+>
+> This is not a product, and it is not intended for production or critical
+> systems. Use it at your own risk.
 
-hypr-desk draws desktop icons on a Wayland layer surface. It is built around my
-own Hyprland + Noctalia + Luciole setup, and it exists because I wanted desktop
-icons without giving up my compositor.
+hypr-desk draws desktop icons on a Wayland layer surface. I built it for my own
+Hyprland + Noctalia + Luciole setup and share it in case it is useful to others
+who want desktop icons without giving up their compositor.
 
 ## Status
 
-`0.3.0` — polish release of a personal project. It has been tested
-only on the machine and setup described below. Other wlr-layer-shell compositors
-may work, but they are not supported.
+`0.3.0` — polish release of the project, built and tested on the setup
+described below. Other wlr-layer-shell compositors may work, but they are not
+supported.
 
 ## Tested on
 
@@ -29,18 +30,32 @@ may work, but they are not supported.
 **Not tested:** fractional scaling, physical multi-monitor hotplug, screen
 readers, or desktops other than mine. Expect rough edges if your setup differs.
 
+## Performance
+
+Measured on the setup above with the 0.3.0 release build:
+
+- Idle CPU: **0.00%** in repeated 5-second samples (a 10-second sample can show
+  a single scheduler tick).
+- Resident memory: about **77 MB** at idle.
+- No periodic icon-theme or layout polling. Icon-theme updates use a filesystem
+  monitor, and blur or rename layout work only runs while those surfaces are
+  visible.
+- The release build passes 28 tests, `cargo fmt --check`, and a clean
+  `cargo clippy --all-targets --locked -- -D warnings`.
+
 ## What this is
 
-- A personal, vibe-coded desktop-icons layer for Hyprland and wlr-layer-shell.
-- A way to keep files, folders, launchers, thumbnails, drag-and-drop, and
-  Noctalia theming on the desktop.
-- Experimental software with no support guarantee.
+- A desktop-icons layer for Hyprland and wlr-layer-shell, built for my
+  own setup and shared because others may find it useful.
+- A practical way to keep files, folders, launchers, thumbnails, drag-and-drop,
+  and Noctalia theming on the desktop.
+- An opinionated project that is still evolving; expect rough edges outside the
+  tested setup.
 
 ## What this is not
 
-- A general-purpose desktop environment.
-- A replacement for your file manager.
-- Production software.
+- A general-purpose desktop environment or file-manager replacement.
+- A product or production-critical component.
 
 ## Features
 
@@ -72,6 +87,25 @@ readers, or desktops other than mine. Expect rough edges if your setup differs.
 - GTK 4.24 or newer.
 - `gtk4-layer-shell` development files.
 - Rust 1.93 or newer.
+
+### Recommended companion: hypr-peek
+
+[hypr-peek](https://github.com/hool1gan-dev/hypr-peek) is not a hard
+requirement, but it is the other half of the experience I use. It slides every
+window on the active workspace toward the monitor edges, leaving a narrow strip
+of each visible. That keeps the desktop, icons, context menus, rename, and
+drag-and-drop usable while windows are open. Without it, hypr-desk works like a
+normal desktop layer; with it, the desktop becomes part of the active workflow.
+
+Install it with `hyprpm`:
+
+```sh
+hyprpm add https://github.com/hool1gan-dev/hypr-peek
+hyprpm enable peek
+hyprpm reload
+```
+
+After a Hyprland update, rebuild it with `hyprpm update`.
 
 ## Build
 
