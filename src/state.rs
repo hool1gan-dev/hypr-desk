@@ -33,6 +33,9 @@ pub struct AppState {
     windows: RefCell<HashMap<String, WindowEntry>>,
     config_monitor: RefCell<Option<gio::FileMonitor>>,
     config_reload_source: RefCell<Option<glib::SourceId>>,
+    icon_theme_source: RefCell<Option<glib::SourceId>>,
+    icon_theme_monitors: RefCell<Vec<gio::FileMonitor>>,
+    icon_theme_monitor_dir: RefCell<Option<std::path::PathBuf>>,
     monitors_model: RefCell<Option<gio::ListModel>>,
 }
 
@@ -53,6 +56,9 @@ impl AppState {
             windows: RefCell::new(HashMap::new()),
             config_monitor: RefCell::new(None),
             config_reload_source: RefCell::new(None),
+            icon_theme_source: RefCell::new(None),
+            icon_theme_monitors: RefCell::new(Vec::new()),
+            icon_theme_monitor_dir: RefCell::new(None),
             monitors_model: RefCell::new(None),
         })
     }
@@ -75,6 +81,7 @@ impl AppState {
             *self.appearance.borrow_mut() = Some(provider);
         }
         self.apply_appearance();
+        self.start_icon_theme_monitor();
         let weak = Rc::downgrade(self);
         self.persistence.set_error_sink(Rc::new(move |message| {
             if let Some(state) = weak.upgrade() {
@@ -283,6 +290,74 @@ impl AppState {
         }
     }
 
+    pub fn schedule_icon_theme_refresh(self: &Rc<Self>) {
+        if let Some(id) = self.icon_theme_source.borrow_mut().take() {
+            id.remove();
+        }
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+            let Some(state) = weak.upgrade() else {
+                return;
+            };
+            *state.icon_theme_source.borrow_mut() = None;
+            crate::theme::ensure_icon_theme();
+            for view in state.views.borrow().values() {
+                view.refresh_icon_theme();
+            }
+            state.retarget_icon_theme_monitor();
+        });
+        *self.icon_theme_source.borrow_mut() = Some(id);
+    }
+
+    fn start_icon_theme_monitor(self: &Rc<Self>) {
+        let Some(cache) = crate::theme::icon_theme_cache_path() else {
+            return;
+        };
+        let Some(dir) = cache.parent().map(std::path::Path::to_path_buf) else {
+            return;
+        };
+        self.install_icon_theme_monitor(dir);
+    }
+
+    fn install_icon_theme_monitor(self: &Rc<Self>, dir: std::path::PathBuf) {
+        if self.icon_theme_monitor_dir.borrow().as_ref() == Some(&dir) {
+            return;
+        }
+        self.icon_theme_monitors.borrow_mut().clear();
+        let file = gio::File::for_path(&dir);
+        let monitor =
+            match file.monitor_directory(gio::FileMonitorFlags::NONE, None::<&gio::Cancellable>) {
+                Ok(monitor) => monitor,
+                Err(err) => {
+                    eprintln!(
+                        "hypr-desk: cannot monitor icon theme {}: {err}",
+                        dir.display()
+                    );
+                    return;
+                }
+            };
+        let weak = Rc::downgrade(self);
+        monitor.connect_changed(move |_, _, _, _| {
+            if let Some(state) = weak.upgrade() {
+                state.schedule_icon_theme_refresh();
+            }
+        });
+        self.icon_theme_monitors.borrow_mut().push(monitor);
+        *self.icon_theme_monitor_dir.borrow_mut() = Some(dir);
+    }
+
+    fn retarget_icon_theme_monitor(self: &Rc<Self>) {
+        let Some(cache) = crate::theme::icon_theme_cache_path() else {
+            return;
+        };
+        let Some(dir) = cache.parent().map(std::path::Path::to_path_buf) else {
+            return;
+        };
+        if self.icon_theme_monitor_dir.borrow().as_ref() != Some(&dir) {
+            self.install_icon_theme_monitor(dir);
+        }
+    }
+
     pub fn set_icon_size(&self, size: i32) {
         let size = Settings::clamp_icon_size(size);
         let config = {
@@ -385,6 +460,11 @@ impl AppState {
     }
 
     pub fn shutdown(&self) {
+        if let Some(id) = self.icon_theme_source.borrow_mut().take() {
+            id.remove();
+        }
+        self.icon_theme_monitors.borrow_mut().clear();
+        self.icon_theme_monitor_dir.borrow_mut().take();
         self.flush();
         self.transfers.shutdown();
     }

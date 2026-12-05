@@ -12,6 +12,66 @@ use gtk::prelude::*;
 /// Noctalia expands the `{{ colors.* }}` placeholders and writes `theme.css`.
 const TEMPLATE: &str = include_str!("../noctalia/hypr-desk.css");
 
+pub fn icon_theme_cache_path() -> Option<PathBuf> {
+    let display = gdk::Display::default()?;
+    let theme = gtk::IconTheme::for_display(&display);
+    let name = theme.theme_name();
+    for root in theme.search_path() {
+        let path = root.join(name.as_str()).join("icon-theme.cache");
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+pub fn ensure_icon_theme() {
+    let Some(display) = gdk::Display::default() else {
+        return;
+    };
+    let theme = gtk::IconTheme::for_display(&display);
+    if theme.has_icon("folder") {
+        return;
+    }
+    let current = theme.theme_name().to_string();
+    let Some(preferred) = settings_ini_icon_theme() else {
+        eprintln!(
+            "hypr-desk: icon theme {current:?} has no folder icon and no GTK settings fallback"
+        );
+        return;
+    };
+    if preferred == current {
+        return;
+    }
+    let Some(settings) = gtk::Settings::default() else {
+        return;
+    };
+    settings.set_gtk_icon_theme_name(Some(&preferred));
+    if theme.has_icon("folder") {
+        println!("hypr-desk: icon theme {current:?} unavailable; using {preferred:?}");
+    } else {
+        eprintln!(
+            "hypr-desk: icon theme {current:?} has no folder icon; fallback {preferred:?} also failed"
+        );
+    }
+}
+
+fn settings_ini_icon_theme() -> Option<String> {
+    let path = glib::user_config_dir().join("gtk-4.0/settings.ini");
+    let text = std::fs::read_to_string(path).ok()?;
+    for line in text.lines() {
+        let line = line.trim();
+        let Some(value) = line.strip_prefix("gtk-icon-theme-name=") else {
+            continue;
+        };
+        let value = value.trim();
+        if !value.is_empty() {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
 pub struct ThemeHandle {
     _provider: gtk::CssProvider,
     _monitors: Vec<gio::FileMonitor>,

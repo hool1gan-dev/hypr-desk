@@ -40,6 +40,7 @@ pub struct DesktopView {
     monitor_name: String,
     size: Cell<(i32, i32)>,
     page: Cell<usize>,
+    icon_theme: RefCell<gtk::IconTheme>,
     page_label: gtk::Label,
     geometry: RefCell<Option<GridGeometry>>,
     assignments: RefCell<HashMap<String, (usize, usize)>>,
@@ -75,6 +76,7 @@ pub struct DesktopView {
     monitor: gdk::Monitor,
     menu_window: RefCell<Option<gtk::Window>>,
     menu_panel: RefCell<Option<gtk::Box>>,
+    menu_submenu: RefCell<Option<gtk::Box>>,
     menu_open: Cell<bool>,
     menu_anchor: Cell<(f64, f64)>,
     pointer: Cell<(f64, f64)>,
@@ -146,11 +148,11 @@ struct GridGeometry {
     name_max_chars: i32,
     name_ellipsis: NameEllipsis,
     show_labels: bool,
+    scale: i32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MenuPage {
-    Empty,
     Sort,
     IconSize,
     CleanupDirection,
@@ -257,6 +259,7 @@ impl DesktopView {
             monitor,
             size: Cell::new((0, 0)),
             page: Cell::new(0),
+            icon_theme: RefCell::new(make_icon_theme()),
             page_label,
             geometry: RefCell::new(None),
             assignments: RefCell::new(HashMap::new()),
@@ -291,6 +294,7 @@ impl DesktopView {
             toast_window: RefCell::new(None),
             menu_window: RefCell::new(None),
             menu_panel: RefCell::new(None),
+            menu_submenu: RefCell::new(None),
             menu_open: Cell::new(false),
             menu_anchor: Cell::new((0.0, 0.0)),
             pointer: Cell::new((100.0, 100.0)),
@@ -342,6 +346,29 @@ impl DesktopView {
         self.relayout();
     }
 
+    pub fn refresh_icon_theme(&self) {
+        let Some(geometry) = *self.geometry.borrow() else {
+            return;
+        };
+        *self.icon_theme.borrow_mut() = make_icon_theme();
+        let theme = self.icon_theme.borrow().clone();
+        for (filename, widget) in self.widgets.borrow().iter() {
+            if widget.thumbnail_applied.get() {
+                continue;
+            }
+            let Some(item) = self.model.item(filename) else {
+                continue;
+            };
+            apply_icon_image(
+                &widget.image,
+                &item.icon,
+                geometry.icon_size,
+                geometry.scale,
+                &theme,
+            );
+        }
+    }
+
     /// Idempotent teardown used by `Drop` and monitor removal.
     pub fn teardown(&self) {
         let id = self.model_listener.get();
@@ -361,6 +388,8 @@ impl DesktopView {
             }
         }
         self.menu_open.set(false);
+        self.menu_panel.borrow_mut().take();
+        self.menu_submenu.borrow_mut().take();
         if let Some(window) = self.menu_window.borrow_mut().take() {
             window.destroy();
         }
@@ -557,8 +586,11 @@ impl DesktopView {
             }
         }
         self.root.grab_focus();
-        self.pointer.set((x, y));
+        self.show_secondary_menu(x, y);
+    }
 
+    fn show_secondary_menu(self: &Rc<Self>, x: f64, y: f64) {
+        self.pointer.set((x, y));
         if let Some(filename) = self.filename_at(x, y) {
             if !self.selection.borrow().contains(&filename) {
                 self.select_only(&filename);
@@ -718,6 +750,7 @@ impl DesktopView {
         geometry.name_max_chars = name_max_chars;
         geometry.name_ellipsis = name_ellipsis;
         geometry.show_labels = !hide_labels && icon_size >= label_min_icon_size;
+        geometry.scale = self.monitor.scale_factor().max(1);
         if !geometry.show_labels {
             geometry.set_labels_hidden(height, grid_padding);
         }
@@ -765,6 +798,7 @@ impl DesktopView {
             .iter()
             .filter_map(|item| assignments.get(&item.filename).map(|cell| (item, *cell)))
             .collect();
+        let icon_theme = self.icon_theme.borrow().clone();
         placed.sort_by_key(|(_, cell)| *cell);
         let max_row = placed.iter().map(|(_, cell)| cell.1).max().unwrap_or(0);
         let pages = (max_row / geometry.rows + 1).max(1);
@@ -814,9 +848,9 @@ impl DesktopView {
                 Some(widget) if widget.fingerprint == fingerprint => (widget, false),
                 Some(widget) => {
                     self.fixed.remove(&widget.root);
-                    (item_widget(item, &geometry), true)
+                    (item_widget(item, &geometry, &icon_theme), true)
                 }
-                None => (item_widget(item, &geometry), true),
+                None => (item_widget(item, &geometry, &icon_theme), true),
             };
             if selection.contains(&item.filename) {
                 widget.root.add_css_class("selected");
@@ -2247,6 +2281,7 @@ impl DesktopView {
     }
 
     fn show_menu_wait(&self, text: &str) {
+        self.close_submenu();
         let panel = self.panel();
         while let Some(child) = panel.first_child() {
             panel.remove(&child);
@@ -2934,49 +2969,57 @@ impl DesktopView {
 
     fn show_empty_menu(self: &Rc<Self>, x: f64, y: f64) {
         self.menu_anchor.set((x, y));
-        self.build_empty_menu(MenuPage::Empty);
+        self.build_empty_menu();
     }
 
-    fn build_empty_menu(self: &Rc<Self>, page: MenuPage) {
+    fn build_empty_menu(self: &Rc<Self>) {
         self.open_panel(220);
+        self.menu_button("New Folder", false, |view| {
+            view.show_menu_wait("Creating New Folder…");
+            view.activate("view.new-folder", None);
+        });
+        self.menu_button("New Text File", false, |view| {
+            view.show_menu_wait("Creating New Text File…");
+            view.activate("view.new-text-file", None);
+        });
+        if self.clipboard.borrow().is_some() {
+            self.menu_action_button("Paste", "view.paste");
+        }
+        self.menu_separator();
+        self.menu_submenu_button("Sort By", MenuPage::Sort);
+        self.menu_action_button("Clean Up", "view.clean-up");
+        self.menu_submenu_button("Clean Up Direction", MenuPage::CleanupDirection);
+        self.menu_submenu_button("Icon Size", MenuPage::IconSize);
+        self.menu_separator();
+        let hidden = self.settings.borrow().show_hidden;
+        self.menu_action_button(
+            if hidden {
+                "Hide Hidden Files"
+            } else {
+                "Show Hidden Files"
+            },
+            "app.toggle-hidden",
+        );
+        let hide_labels = self.settings.borrow().hide_labels;
+        self.menu_choice_button("Hide Labels", hide_labels, |view| {
+            view.toggle_labels();
+        });
+        self.menu_action_button("Open Desktop Folder", "view.open-desktop");
+        self.place_panel();
+    }
+
+    fn open_submenu(self: &Rc<Self>, page: MenuPage) {
+        let Some(submenu) = self.menu_submenu.borrow().clone() else {
+            return;
+        };
+        while let Some(child) = submenu.first_child() {
+            submenu.remove(&child);
+        }
+        submenu.set_size_request(220, -1);
 
         match page {
-            MenuPage::Empty => {
-                self.menu_button("New Folder", false, |view| {
-                    view.show_menu_wait("Creating New Folder…");
-                    view.activate("view.new-folder", None);
-                });
-                self.menu_button("New Text File", false, |view| {
-                    view.show_menu_wait("Creating New Text File…");
-                    view.activate("view.new-text-file", None);
-                });
-                if self.clipboard.borrow().is_some() {
-                    self.menu_action_button("Paste", "view.paste");
-                }
-                self.menu_separator();
-                self.menu_submenu_button("Sort By", MenuPage::Sort);
-                self.menu_action_button("Clean Up", "view.clean-up");
-                self.menu_submenu_button("Clean Up Direction", MenuPage::CleanupDirection);
-                self.menu_submenu_button("Icon Size", MenuPage::IconSize);
-                self.menu_separator();
-                let hidden = self.settings.borrow().show_hidden;
-                self.menu_action_button(
-                    if hidden {
-                        "Hide Hidden Files"
-                    } else {
-                        "Show Hidden Files"
-                    },
-                    "app.toggle-hidden",
-                );
-                let hide_labels = self.settings.borrow().hide_labels;
-                self.menu_choice_button("Hide Labels", hide_labels, |view| {
-                    view.toggle_labels();
-                });
-                self.menu_action_button("Open Desktop Folder", "view.open-desktop");
-            }
             MenuPage::Sort => {
-                self.menu_back_button(MenuPage::Empty);
-                self.menu_heading("Sort By");
+                self.menu_heading_in(&submenu, "Sort By");
                 let current = self.settings.borrow().sort;
                 for (sort, label, action) in [
                     (SortMode::Name, "Name", "view.sort-name"),
@@ -2985,14 +3028,13 @@ impl DesktopView {
                     (SortMode::Size, "Size", "view.sort-size"),
                 ] {
                     let action = action.to_string();
-                    self.menu_choice_button(label, current == sort, move |view| {
+                    self.menu_choice_button_in(&submenu, label, current == sort, move |view| {
                         view.activate(&action, None);
                     });
                 }
             }
             MenuPage::CleanupDirection => {
-                self.menu_back_button(MenuPage::Empty);
-                self.menu_heading("Clean Up Direction");
+                self.menu_heading_in(&submenu, "Clean Up Direction");
                 let current = self.settings.borrow().cleanup_alignment;
                 for (alignment, label) in [
                     (CleanupAlignment::Top, "Top"),
@@ -3000,24 +3042,34 @@ impl DesktopView {
                     (CleanupAlignment::Left, "Left"),
                     (CleanupAlignment::Right, "Right"),
                 ] {
-                    self.menu_choice_button(label, current == alignment, move |view| {
-                        view.set_cleanup_alignment(alignment);
-                    });
+                    self.menu_choice_button_in(
+                        &submenu,
+                        label,
+                        current == alignment,
+                        move |view| {
+                            view.set_cleanup_alignment(alignment);
+                        },
+                    );
                 }
             }
             MenuPage::IconSize => {
-                self.menu_back_button(MenuPage::Empty);
-                self.menu_heading("Icon Size");
+                self.menu_heading_in(&submenu, "Icon Size");
                 let current = self.settings.borrow().icon_size;
                 for size in [32, 48, 64, 96, 128, 160] {
                     let target = size.to_variant();
-                    self.menu_choice_button(&size.to_string(), current == size, move |view| {
-                        view.activate("app.set-size", Some(&target));
-                    });
+                    self.menu_choice_button_in(
+                        &submenu,
+                        &size.to_string(),
+                        current == size,
+                        move |view| {
+                            view.activate("app.set-size", Some(&target));
+                        },
+                    );
                 }
             }
         }
 
+        submenu.set_visible(true);
         self.place_panel();
     }
 
@@ -3044,8 +3096,18 @@ impl DesktopView {
             .expect("menu panel missing")
     }
 
+    fn close_submenu(&self) {
+        if let Some(submenu) = self.menu_submenu.borrow().as_ref() {
+            submenu.set_visible(false);
+            while let Some(child) = submenu.first_child() {
+                submenu.remove(&child);
+            }
+        }
+    }
+
     fn open_panel(self: &Rc<Self>, width: i32) {
         self.clear_hover();
+        self.close_submenu();
         self.menu_open.set(true);
         let panel = if let Some(panel) = self.menu_panel.borrow().clone() {
             panel
@@ -3074,19 +3136,38 @@ impl DesktopView {
             panel.set_halign(Align::Start);
             panel.set_valign(Align::Start);
 
+            let submenu = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            submenu.add_css_class("desk-menu");
+            submenu.set_halign(Align::Start);
+            submenu.set_valign(Align::Start);
+            submenu.set_size_request(220, -1);
+            submenu.set_visible(false);
+
             let overlay = gtk::Overlay::new();
             overlay.set_child(Some(&scrim));
             overlay.add_overlay(&panel);
+            overlay.add_overlay(&submenu);
             window.set_child(Some(&overlay));
 
             let weak = Rc::downgrade(self);
             let dismiss = gtk::GestureClick::new();
+            dismiss.set_button(gdk::BUTTON_PRIMARY);
             dismiss.connect_pressed(move |_, _, _, _| {
                 if let Some(view) = weak.upgrade() {
                     view.close_panel();
                 }
             });
             scrim.add_controller(dismiss);
+
+            let weak = Rc::downgrade(self);
+            let reposition = gtk::GestureClick::new();
+            reposition.set_button(gdk::BUTTON_SECONDARY);
+            reposition.connect_pressed(move |_, _, x, y| {
+                if let Some(view) = weak.upgrade() {
+                    view.show_secondary_menu(x, y);
+                }
+            });
+            scrim.add_controller(reposition);
 
             let weak = Rc::downgrade(self);
             let keys = gtk::EventControllerKey::new();
@@ -3115,6 +3196,7 @@ impl DesktopView {
             window.present();
             *self.menu_window.borrow_mut() = Some(window);
             *self.menu_panel.borrow_mut() = Some(panel.clone());
+            *self.menu_submenu.borrow_mut() = Some(submenu);
             panel
         };
 
@@ -3146,6 +3228,26 @@ impl DesktopView {
         };
         panel.set_margin_start(x);
         panel.set_margin_top(y);
+
+        let Some(submenu) = self.menu_submenu.borrow().clone() else {
+            return;
+        };
+        if !submenu.is_visible() {
+            return;
+        }
+        submenu.set_margin_start(0);
+        submenu.set_margin_top(0);
+        let (_, submenu_width, _, _) = submenu.measure(gtk::Orientation::Horizontal, -1);
+        let (_, submenu_height, _, _) = submenu.measure(gtk::Orientation::Vertical, submenu_width);
+        let gap = 2;
+        let submenu_x = if x + natural_width + gap + submenu_width + 8 <= screen_width {
+            x + natural_width + gap
+        } else {
+            (x - submenu_width - gap).max(8)
+        };
+        let submenu_y = y.min((screen_height - submenu_height - 8).max(8));
+        submenu.set_margin_start(submenu_x);
+        submenu.set_margin_top(submenu_y);
     }
 
     fn close_panel(self: &Rc<Self>) {
@@ -3154,6 +3256,7 @@ impl DesktopView {
         }
         let window = self.menu_window.borrow_mut().take();
         self.menu_panel.borrow_mut().take();
+        self.menu_submenu.borrow_mut().take();
         let weak = Rc::downgrade(self);
         if let Some(window) = window {
             window.set_visible(false);
@@ -3233,6 +3336,17 @@ impl DesktopView {
         checked: bool,
         invoke: impl Fn(&Rc<Self>) + 'static,
     ) {
+        let panel = self.panel();
+        self.menu_choice_button_in(&panel, label, checked, invoke);
+    }
+
+    fn menu_choice_button_in(
+        self: &Rc<Self>,
+        container: &gtk::Box,
+        label: &str,
+        checked: bool,
+        invoke: impl Fn(&Rc<Self>) + 'static,
+    ) {
         let check = gtk::Label::new(Some(if checked { "✓" } else { " " }));
         check.add_css_class("desk-menu-check");
         check.set_size_request(18, -1);
@@ -3262,7 +3376,7 @@ impl DesktopView {
                 invoke(&view);
             }
         });
-        self.panel().append(&button);
+        container.append(&button);
     }
 
     fn menu_submenu_button(self: &Rc<Self>, label: &str, page: MenuPage) {
@@ -3281,27 +3395,22 @@ impl DesktopView {
         let weak = Rc::downgrade(self);
         button.connect_clicked(move |_| {
             if let Some(view) = weak.upgrade() {
-                let point = view.pointer.get();
-                view.menu_anchor.set(point);
-                view.build_empty_menu(page);
+                view.open_submenu(page);
             }
         });
         self.panel().append(&button);
     }
 
-    fn menu_back_button(self: &Rc<Self>, page: MenuPage) {
-        self.menu_button("‹ Back", false, move |view| {
-            let point = view.pointer.get();
-            view.menu_anchor.set(point);
-            view.build_empty_menu(page);
-        });
+    fn menu_heading(&self, text: &str) {
+        let panel = self.panel();
+        self.menu_heading_in(&panel, text);
     }
 
-    fn menu_heading(&self, text: &str) {
+    fn menu_heading_in(&self, container: &gtk::Box, text: &str) {
         let label = gtk::Label::new(Some(text));
         label.add_css_class("desk-menu-heading");
         label.set_xalign(0.0);
-        self.panel().append(&label);
+        container.append(&label);
     }
 
     fn menu_separator(&self) {
@@ -3460,6 +3569,7 @@ impl GridGeometry {
             name_max_chars: 24,
             name_ellipsis: NameEllipsis::End,
             show_labels: true,
+            scale: 1,
         }
     }
 
@@ -3586,9 +3696,50 @@ fn compute_assignments(
     (assigned, fixes)
 }
 
-fn item_widget(item: &DesktopItem, geometry: &GridGeometry) -> ItemWidget {
-    let image = gtk::Image::from_gicon(&item.icon);
-    image.set_pixel_size(geometry.icon_size);
+fn make_icon_theme() -> gtk::IconTheme {
+    let theme = gtk::IconTheme::new();
+    let Some(display) = gdk::Display::default() else {
+        return theme;
+    };
+    let display_theme = gtk::IconTheme::for_display(&display);
+    let paths = display_theme.search_path();
+    let path_refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    theme.set_search_path(&path_refs);
+    theme.set_theme_name(Some(display_theme.theme_name().as_str()));
+    theme
+}
+
+fn apply_icon_image(
+    image: &gtk::Image,
+    icon: &gio::Icon,
+    size: i32,
+    scale: i32,
+    theme: &gtk::IconTheme,
+) {
+    let paintable = theme.lookup_by_gicon(
+        icon,
+        size,
+        scale,
+        gtk::TextDirection::None,
+        gtk::IconLookupFlags::empty(),
+    );
+    image.set_paintable(Some(&paintable));
+    image.set_pixel_size(size);
+}
+
+fn item_widget(
+    item: &DesktopItem,
+    geometry: &GridGeometry,
+    icon_theme: &gtk::IconTheme,
+) -> ItemWidget {
+    let image = gtk::Image::new();
+    apply_icon_image(
+        &image,
+        &item.icon,
+        geometry.icon_size,
+        geometry.scale,
+        icon_theme,
+    );
     image.set_halign(Align::Center);
     image.set_valign(if geometry.show_labels {
         Align::End
@@ -3757,7 +3908,7 @@ fn split_file_name(filename: &str) -> (String, String) {
 
 fn item_fingerprint(item: &DesktopItem, geometry: &GridGeometry) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}",
         item.name,
         item.is_image,
         item.size,
@@ -3769,7 +3920,8 @@ fn item_fingerprint(item: &DesktopItem, geometry: &GridGeometry) -> String {
         geometry.selection_padding,
         geometry.name_max_chars,
         geometry.name_ellipsis,
-        geometry.show_labels
+        geometry.show_labels,
+        geometry.scale
     )
 }
 

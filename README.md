@@ -13,7 +13,7 @@ icons without giving up my compositor.
 
 ## Status
 
-`0.2.0` — appearance-focused release of a personal project. It has been tested
+`0.2.1` — appearance-focused release of a personal project. It has been tested
 only on the machine and setup described below. Other wlr-layer-shell compositors
 may work, but they are not supported.
 
@@ -174,6 +174,11 @@ cleanup_alignment = "top"    # top | bottom | left | right
 
 Changes are picked up automatically. The context menu and CLI also write this
 file.
+
+hypr-desk follows the active GTK icon theme. If that theme is missing a usable
+`folder` icon, it falls back to `gtk-icon-theme-name` from
+`~/.config/gtk-4.0/settings.ini`. Noctalia folder-color changes are picked up
+automatically through the icon-theme cache.
 
 `name_max_chars` is an upper limit. At small icon sizes the visible name may be
 shortened further so that the label stays within two lines and the file

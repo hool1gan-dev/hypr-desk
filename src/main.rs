@@ -34,6 +34,7 @@ fn main() -> glib::ExitCode {
         app.connect_startup(move |app| {
             load_css();
             *theme_handle.borrow_mut() = theme::install();
+            theme::ensure_icon_theme();
             state.register_actions(app);
             {
                 let settings = state.settings.borrow();
