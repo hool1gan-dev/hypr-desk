@@ -14,9 +14,8 @@ who want desktop icons without giving up their compositor.
 
 ## Status
 
-`0.3.0` — polish release of the project, built and tested on the setup
-described below. Other wlr-layer-shell compositors may work, but they are not
-supported.
+`0.5.0` — Quick Look release, built and tested on the setup described below.
+Other wlr-layer-shell compositors may work, but they are not supported.
 
 ## Tested on
 
@@ -32,7 +31,7 @@ readers, or desktops other than mine. Expect rough edges if your setup differs.
 
 ## Performance
 
-Measured on the setup above with the 0.3.0 release build:
+Measured on the setup above with the 0.5.0 release build:
 
 - Idle CPU: **0.00%** in repeated 5-second samples (a 10-second sample can show
   a single scheduler tick).
@@ -40,7 +39,10 @@ Measured on the setup above with the 0.3.0 release build:
 - No periodic icon-theme or layout polling. Icon-theme updates use a filesystem
   monitor, and blur or rename layout work only runs while those surfaces are
   visible.
-- The release build passes 28 tests, `cargo fmt --check`, and a clean
+- Quick Look peaks around 100 MB while stepping through large images and returns
+  to about 80 MB after closing. Preview decodes use one allocator arena, bypass
+  the shared thumbnail cache, and are trimmed on close.
+- The release build passes 30 tests, `cargo fmt --check`, and a clean
   `cargo clippy --all-targets --locked -- -D warnings`.
 
 ## What this is
@@ -61,6 +63,8 @@ Measured on the setup above with the 0.3.0 release build:
 
 - Grid of desktop files, themed icons, thumbnails, and readable labels.
 - Click, Ctrl/Shift selection, rubber-band selection, and keyboard navigation.
+- Quick Look preview with large images, rendered PDF pages, read-only text, and
+  thumbnail or metadata fallbacks for other formats.
 - Open, Open With, rename, trash, copy/cut/paste, properties, and context menus.
 - Drag to reposition within the grid; occupied cells swap.
 - Drag files out to other apps (`GdkFileList` + `text/uri-list`).
@@ -87,6 +91,8 @@ Measured on the setup above with the 0.3.0 release build:
 - GTK 4.24 or newer.
 - `gtk4-layer-shell` development files.
 - Rust 1.93 or newer.
+- Optional: `pdftocairo` from Poppler utilities for sharp PDF previews. Without
+  it, PDFs fall back to a cached thumbnail or metadata.
 
 ### Recommended companion: hypr-peek
 
@@ -246,14 +252,35 @@ hypr-desk reload
 - Click to select; Ctrl+click toggles; Shift+click selects a range.
 - Drag on empty canvas to rubber-band select.
 - Double-click or Enter opens the selection.
+- Space opens Quick Look for the selection; Space or Escape closes it.
 - F2 and right-click Rename edit the filename inline; Delete moves to trash.
 - Ctrl+A selects all; Ctrl+C/Ctrl+X/Ctrl+V copy, cut, and paste.
 - Arrow keys move the selection focus.
 - Right-click empty space for New Folder/New Text File, Sort By, Clean Up,
   Clean Up Direction, Icon Size, hidden files, Hide Labels, and Open Desktop
   Folder.
-- Right-click an item for Open, Open With, Rename, Move to Trash, Copy, Cut, and
-  Properties.
+- Right-click an item for Open, Quick Look, Open With, Rename, Move to Trash,
+  Copy, Cut, and Properties.
+
+### Quick Look
+
+Quick Look is a centered layer-shell overlay with a dimmed background. It
+previews the first selected item and keeps the selection on the last item you
+viewed when it closes.
+
+- Left and Right step through the current desktop page; Up and Down step by a
+  grid row. Enter opens the previewed item.
+- Images are decoded at preview size. PDFs render their first page with
+  `pdftocairo`; without it, or if rendering fails, the existing freedesktop
+  thumbnail is used. Video and audio files reuse their thumbnail when one is
+  available.
+- Preview decodes bypass the shared desktop-thumbnail cache, decode directly at
+  preview size, and use one allocator arena. Closing tears down the overlay and
+  trims freed decode buffers, so memory returns near the idle baseline instead
+  of accumulating per item.
+- Regular UTF-8 text files are shown read-only, up to 256 KiB or 2,000 lines.
+- Folders and files without a usable image or text preview show their type,
+  size, and modification time.
 
 ## Drag and drop
 
@@ -314,8 +341,9 @@ Setup, overlay installation, and verification are documented in
 - Conflict dialogs during a drag into Luciole can block pointer input on
   Hyprland 0.57.2. This is an upstream Hyprland drag-and-drop bug fixed after
   that release; use a newer Hyprland build or Copy/Paste as a workaround.
-- The GTK baseline is heavier than the original startup/RSS targets. A separate
-  GPUI port is planned outside the GTK main branch.
+- Quick Look does not play media itself; video and audio previews depend on an
+  existing freedesktop thumbnail. PDFs render through `pdftocairo` when
+  installed and otherwise fall back to a thumbnail.
 
 ## License
 

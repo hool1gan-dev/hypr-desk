@@ -24,6 +24,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(40);
 pub struct ThumbKey {
     pub filename: String,
     pub size: i32,
+    pub decode_max: i32,
     pub modified: i64,
     pub modified_usec: i64,
     pub file_size: i64,
@@ -34,6 +35,8 @@ pub struct ThumbJob {
     pub source: PathBuf,
     pub thumbnail: Option<PathBuf>,
     pub thumbnail_valid: bool,
+    pub decode_max: i32,
+    pub cache: bool,
 }
 
 pub struct ThumbData {
@@ -47,6 +50,7 @@ pub struct ThumbData {
 pub struct ThumbResult {
     pub key: ThumbKey,
     pub data: Option<ThumbData>,
+    pub cache: bool,
 }
 
 pub type ThumbCallback = Rc<dyn Fn(&ThumbKey, &gdk::Texture)>;
@@ -239,17 +243,19 @@ impl Inner {
             };
             let callbacks = self.callbacks.borrow_mut().remove(&result.key);
             if let Some(texture) = texture {
-                self.cache.borrow_mut().insert(
-                    result.key.clone(),
-                    CacheEntry {
-                        texture: Some(texture.clone()),
-                        bytes,
-                    },
-                );
-                self.cache_bytes
-                    .set(self.cache_bytes.get().saturating_add(bytes));
-                self.touch(&result.key);
-                self.trim_cache();
+                if result.cache {
+                    self.cache.borrow_mut().insert(
+                        result.key.clone(),
+                        CacheEntry {
+                            texture: Some(texture.clone()),
+                            bytes,
+                        },
+                    );
+                    self.cache_bytes
+                        .set(self.cache_bytes.get().saturating_add(bytes));
+                    self.touch(&result.key);
+                    self.trim_cache();
+                }
                 if let Some(callbacks) = callbacks {
                     for callback in callbacks {
                         callback(&result.key, &texture);
@@ -294,7 +300,14 @@ impl Inner {
 fn worker_loop(jobs: Arc<ThumbQueue>, results: Sender<ThumbResult>) {
     while let Some(job) = jobs.pop() {
         let data = load(&job);
-        if results.send(ThumbResult { key: job.key, data }).is_err() {
+        if results
+            .send(ThumbResult {
+                key: job.key,
+                data,
+                cache: job.cache,
+            })
+            .is_err()
+        {
             return;
         }
     }
@@ -303,14 +316,14 @@ fn worker_loop(jobs: Arc<ThumbQueue>, results: Sender<ThumbResult>) {
 fn load(job: &ThumbJob) -> Option<ThumbData> {
     if job.thumbnail_valid
         && let Some(thumbnail) = job.thumbnail.as_ref()
-        && let Some(data) = decode(thumbnail, job.key.size)
+        && let Some(data) = decode(thumbnail, job.key.size, job.decode_max)
     {
         return Some(data);
     }
-    decode(&job.source, job.key.size)
+    decode(&job.source, job.key.size, job.decode_max)
 }
 
-fn decode(source: &std::path::Path, size: i32) -> Option<ThumbData> {
+fn decode(source: &std::path::Path, size: i32, decode_max: i32) -> Option<ThumbData> {
     let metadata = match std::fs::symlink_metadata(source) {
         Ok(metadata) => metadata,
         Err(err) => {
@@ -330,7 +343,7 @@ fn decode(source: &std::path::Path, size: i32) -> Option<ThumbData> {
         );
         return None;
     }
-    let pixbuf = match Pixbuf::from_file_at_scale(source, 512, 512, true) {
+    let pixbuf = match Pixbuf::from_file_at_scale(source, decode_max, decode_max, true) {
         Ok(pixbuf) => pixbuf,
         Err(err) => {
             eprintln!(

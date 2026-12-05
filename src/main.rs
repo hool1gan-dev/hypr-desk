@@ -19,7 +19,21 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use state::AppState;
 use view::DesktopView;
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn limit_malloc_arenas() {
+    // Thumbnail workers are long-lived and would otherwise each keep a glibc
+    // arena holding freed preview-size decode buffers. One arena keeps RSS near
+    // the idle baseline without changing worker behaviour.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 1);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn limit_malloc_arenas() {}
+
 fn main() -> glib::ExitCode {
+    limit_malloc_arenas();
     let app = gtk::Application::builder()
         .application_id("dev.hyprdesk.HyprDesk")
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
@@ -271,6 +285,56 @@ fn load_css() {
             font-family: monospace;
             font-size: 11px;
             color: #ffd8a8;
+        }
+        window.desk-preview-window {
+            background: transparent;
+        }
+        .desk-preview-scrim {
+            background-color: rgba(0, 0, 0, 0.58);
+        }
+        .desk-preview {
+            background-color: alpha(@desk_theme_surface_container, 0.97);
+            border: 1px solid @desk_theme_outline;
+            border-radius: 12px;
+            padding: 12px;
+            box-shadow: 0 12px 48px rgba(0, 0, 0, 0.55);
+        }
+        .desk-preview-title {
+            color: @desk_theme_on_surface;
+            font-size: 15px;
+            font-weight: 600;
+        }
+        .desk-preview-meta {
+            color: @desk_theme_on_surface_variant;
+            font-size: 11px;
+        }
+        .desk-preview-stage {
+            background-color: alpha(@desk_theme_on_surface, 0.04);
+            border-radius: 8px;
+        }
+        .desk-preview-text {
+            color: @desk_theme_on_surface;
+            font-family: monospace;
+            font-size: 12px;
+        }
+        .desk-preview-text text {
+            background-color: transparent;
+            color: @desk_theme_on_surface;
+        }
+        .desk-preview-text selection {
+            background-color: alpha(@desk_theme_primary, 0.35);
+            color: @desk_theme_on_surface;
+        }
+        .desk-preview-fallback {
+            color: @desk_theme_on_surface_variant;
+            font-size: 12px;
+        }
+        .desk-preview-hint {
+            color: @desk_theme_on_surface_variant;
+            font-size: 11px;
+        }
+        .desk-preview-button {
+            border-radius: 6px;
         }
         "#,
     );
