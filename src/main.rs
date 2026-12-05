@@ -164,21 +164,63 @@ fn load_css() {
             min-height: 20px;
             font-size: 11px;
         }
-        .desk-rename-entry {
-            background-color: rgba(28, 30, 34, 0.96);
-            color: #ffffff;
-            border: 1px solid rgba(255, 255, 255, 0.55);
-            border-radius: 4px;
-            font-size: 12px;
-            min-height: 22px;
-            padding: 2px 4px;
+        .desk-rename-surface {
+            background-color: rgba(30, 30, 30, 0.42);
+            backdrop-filter: blur(24px);
+            border-radius: 6px;
+            box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
         }
-        .desk-rename-entry.error {
+        .desk-rename-surface.error {
             box-shadow: inset 0 0 0 1px #ff6b6b;
+        }
+        .desk-rename-entry {
+            background-color: transparent;
+            background-image: none;
+            color: #ffffff;
+            caret-color: #ffffff;
+            border: none;
+            border-radius: 0;
+            box-shadow: none;
+            outline: none;
+            font-size: 12pt;
+            line-height: 1.05;
+            min-height: 0;
+            padding: 0;
+        }
+        .desk-rename-entry > text {
+            background-color: transparent;
+            background-image: none;
+            color: #ffffff;
+        }
+        .desk-rename-entry selection {
+            background-color: rgba(53, 132, 228, 0.38);
+            color: #ffffff;
+        }
+        .desk-rename-scroll {
+            background-color: transparent;
+        }
+        .desk-rename-scroll viewport {
+            background-color: transparent;
+        }
+        .desk-rename-scroll scrollbar {
+            min-width: 0;
+            min-height: 0;
+        }
+        .desk-rename-scroll scrollbar > range > trough > slider {
+            min-height: 0;
+            margin: 0;
+            border: 0;
+        }
+        .desk-item.renaming,
+        .desk-item.renaming:hover,
+        .desk-item.renaming.selected {
+            background-color: transparent;
+            box-shadow: none;
         }
         .desk-rename-error {
             color: #ffb4ab;
-            font-size: 10px;
+            font-size: 12pt;
+            line-height: 1.05;
         }
         .desk-open-with button {
             padding: 4px 8px;

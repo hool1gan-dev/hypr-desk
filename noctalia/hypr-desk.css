@@ -88,17 +88,64 @@
     background-color: @desk_theme_primary;
 }
 
-.desk-rename-entry {
-    background-color: alpha(@desk_theme_surface, 0.97);
-    color: @desk_theme_on_surface;
-    border: 1px solid @desk_theme_outline;
-    border-radius: 4px;
+.desk-rename-surface {
+    background-color: alpha(@desk_theme_surface_container, 0.42);
+    backdrop-filter: blur(24px);
+    border-radius: 6px;
+    box-shadow: inset 0 0 0 1px alpha(@desk_theme_outline, 0.55);
 }
 
-.desk-rename-entry.error {
+.desk-rename-surface.error {
     box-shadow: inset 0 0 0 1px @desk_theme_error;
+}
+
+.desk-rename-entry {
+    background-color: transparent;
+    background-image: none;
+    color: @desk_theme_on_surface;
+    caret-color: @desk_theme_primary;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    outline: none;
+    line-height: 1.05;
+}
+
+.desk-rename-entry > text {
+    background-color: transparent;
+    background-image: none;
+    color: @desk_theme_on_surface;
+}
+
+.desk-rename-entry selection {
+    background-color: alpha(@desk_theme_primary, 0.38);
+    color: @desk_theme_on_surface;
+}
+
+.desk-rename-scroll,
+.desk-rename-scroll viewport {
+    background-color: transparent;
+}
+
+.desk-rename-scroll scrollbar {
+    min-width: 0;
+    min-height: 0;
+}
+
+.desk-rename-scroll scrollbar > range > trough > slider {
+    min-height: 0;
+    margin: 0;
+    border: 0;
+}
+
+.desk-item.renaming,
+.desk-item.renaming:hover,
+.desk-item.renaming.selected {
+    background-color: transparent;
+    box-shadow: none;
 }
 
 .desk-rename-error {
     color: @desk_theme_error;
+    line-height: 1.05;
 }

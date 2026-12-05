@@ -13,7 +13,7 @@ icons without giving up my compositor.
 
 ## Status
 
-`0.2.1` — appearance-focused release of a personal project. It has been tested
+`0.3.0` — polish release of a personal project. It has been tested
 only on the machine and setup described below. Other wlr-layer-shell compositors
 may work, but they are not supported.
 

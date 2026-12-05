@@ -101,6 +101,7 @@ struct ItemWidget {
 
 struct Editing {
     filename: String,
+    root: gtk::Box,
     label_slot: gtk::Box,
     label_slot_size: (i32, i32),
     image: gtk::Image,
@@ -156,6 +157,7 @@ enum MenuPage {
     Sort,
     IconSize,
     CleanupDirection,
+    Properties,
 }
 
 impl Drop for DesktopView {
@@ -339,6 +341,7 @@ impl DesktopView {
 
         view.install_input();
         view.install_actions();
+
         view
     }
 
@@ -2079,9 +2082,10 @@ impl DesktopView {
         let Some(item) = self.model.item(filename) else {
             return;
         };
-        let Some((label_slot, label_slot_size, image, label, labels_visible)) =
+        let Some((root, label_slot, label_slot_size, image, label, labels_visible)) =
             self.widgets.borrow().get(filename).map(|widget| {
                 (
+                    widget.root.clone(),
                     widget.label_slot.clone(),
                     widget.label_slot_size,
                     widget.image.clone(),
@@ -2096,15 +2100,16 @@ impl DesktopView {
             return;
         };
 
-        let editor_width = (geometry.cell_w - geometry.selection_padding * 2 - 12).max(48);
-        let editor_height = if labels_visible {
-            geometry.label_height.max(24)
-        } else {
-            (geometry.cell_h - geometry.selection_padding * 2).max(24)
-        };
+        let editor_width = rename_editor_width(&geometry);
+        let editor_height = rename_editor_height(&geometry, labels_visible);
         let editor = gtk::TextView::new();
         editor.set_wrap_mode(gtk::WrapMode::WordChar);
         editor.set_accepts_tab(false);
+        editor.set_justification(gtk::Justification::Center);
+        editor.set_left_margin(4);
+        editor.set_right_margin(4);
+        editor.set_top_margin(0);
+        editor.set_bottom_margin(0);
         editor.set_size_request(editor_width, editor_height);
         editor.set_hexpand(true);
         editor.set_vexpand(true);
@@ -2116,32 +2121,63 @@ impl DesktopView {
             &buffer.iter_at_offset(start as i32),
             &buffer.iter_at_offset(end as i32),
         );
+        let weak = Rc::downgrade(self);
+        buffer.connect_changed(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.clear_rename_error();
+                view.update_rename_margins();
+            }
+        });
 
         let scrolled = gtk::ScrolledWindow::new();
         scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scrolled.set_size_request(editor_width, editor_height);
         scrolled.set_halign(Align::Fill);
-        scrolled.set_valign(Align::Start);
+        scrolled.set_valign(Align::Fill);
+        scrolled.set_vexpand(true);
+        scrolled.add_css_class("desk-rename-scroll");
         scrolled.set_child(Some(&editor));
 
         let error = gtk::Label::new(None);
         error.add_css_class("desk-rename-error");
         error.set_wrap(true);
-        error.set_max_width_chars(((editor_width - 8) / 7).max(8));
+        error.set_wrap_mode(pango::WrapMode::WordChar);
+        error.set_justify(gtk::Justification::Center);
+        error.set_xalign(0.5);
+        error.set_yalign(0.5);
+        error.set_lines(1);
+        error.set_ellipsize(pango::EllipsizeMode::End);
+        error.set_max_width_chars(((editor_width - 12) / 7).max(8));
         error.set_visible(false);
-        error.set_valign(Align::End);
-        error.set_halign(Align::Start);
-        error.set_margin_start(4);
-        error.set_margin_end(4);
+        error.set_halign(Align::Fill);
+        error.set_valign(Align::Fill);
+        error.set_margin_start(6);
+        error.set_margin_end(6);
+        error.set_margin_top(2);
         error.set_margin_bottom(2);
 
         let edit_box = gtk::Overlay::new();
+        edit_box.add_css_class("desk-rename-surface");
         edit_box.set_child(Some(&scrolled));
         edit_box.add_overlay(&error);
+        edit_box.set_overflow(gtk::Overflow::Hidden);
         edit_box.set_size_request(editor_width, editor_height);
         edit_box.set_halign(Align::Center);
         edit_box.set_valign(Align::Start);
 
+        let weak = Rc::downgrade(self);
+        let click = gtk::GestureClick::new();
+        click.connect_pressed(move |_, _, _, _| {
+            if let Some(view) = weak.upgrade() {
+                view.clear_rename_error();
+                if let Some(editing) = view.editing.borrow().as_ref() {
+                    editing.editor.grab_focus();
+                }
+            }
+        });
+        error.add_controller(click);
+
+        root.add_css_class("renaming");
         label.set_visible(false);
         if !labels_visible {
             image.set_visible(false);
@@ -2152,6 +2188,7 @@ impl DesktopView {
 
         *self.editing.borrow_mut() = Some(Editing {
             filename: item.filename.clone(),
+            root,
             label_slot,
             label_slot_size,
             image,
@@ -2161,6 +2198,7 @@ impl DesktopView {
             edit_box,
             error,
         });
+        self.update_rename_margins();
 
         let weak = Rc::downgrade(self);
         let keys = gtk::EventControllerKey::new();
@@ -2214,7 +2252,7 @@ impl DesktopView {
         };
 
         if !valid_new_name(&new_name) {
-            self.rename_error("Enter a valid file name");
+            self.rename_error("Invalid name");
             return;
         }
         if new_name == filename {
@@ -2223,7 +2261,7 @@ impl DesktopView {
         }
         let target = self.model.dir().join(&new_name);
         if path_exists(&target) {
-            self.rename_error("A file with that name already exists");
+            self.rename_error("Name exists");
             return;
         }
 
@@ -2232,6 +2270,7 @@ impl DesktopView {
             return;
         };
         self.root.grab_focus();
+        editing.root.remove_css_class("renaming");
         editing.label_slot.remove(&editing.edit_box);
         editing
             .label_slot
@@ -2254,6 +2293,48 @@ impl DesktopView {
         }
     }
 
+    fn update_rename_margins(&self) {
+        let Some(geometry) = *self.geometry.borrow() else {
+            return;
+        };
+        let editing = self.editing.borrow();
+        let Some(editing) = editing.as_ref() else {
+            return;
+        };
+        let width = rename_editor_width(&geometry);
+        let height = rename_editor_height(&geometry, editing.labels_visible);
+        let buffer = editing.editor.buffer();
+        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+        let layout = editing.editor.create_pango_layout(Some(&text));
+        layout.set_width((width - 8).max(16) * pango::SCALE);
+        layout.set_wrap(pango::WrapMode::WordChar);
+        let attributes = pango::AttrList::new();
+        attributes.insert(pango::AttrSize::new(geometry.font_size * pango::SCALE));
+        layout.set_attributes(Some(&attributes));
+        let (_, text_height) = layout.pixel_size();
+        let margin = if layout.line_count() <= 1 {
+            ((height - text_height) / 2).max(0)
+        } else {
+            0
+        };
+        editing.editor.set_top_margin(margin);
+        editing.editor.set_bottom_margin(0);
+    }
+
+    fn clear_rename_error(&self) {
+        let editing = self.editing.borrow();
+        let Some(editing) = editing.as_ref() else {
+            return;
+        };
+        if !editing.error.is_visible() {
+            return;
+        }
+        editing.error.set_visible(false);
+        editing.editor.set_opacity(1.0);
+        editing.editor.set_cursor_visible(true);
+        editing.edit_box.remove_css_class("error");
+    }
+
     fn rename_error(&self, message: &str) {
         let editing = self.editing.borrow();
         let Some(editing) = editing.as_ref() else {
@@ -2261,7 +2342,9 @@ impl DesktopView {
         };
         editing.error.set_text(message);
         editing.error.set_visible(true);
-        editing.editor.add_css_class("error");
+        editing.editor.set_opacity(0.0);
+        editing.editor.set_cursor_visible(false);
+        editing.edit_box.add_css_class("error");
         editing.editor.grab_focus();
     }
 
@@ -2269,6 +2352,7 @@ impl DesktopView {
         let editing = self.editing.borrow_mut().take();
         self.root.grab_focus();
         if let Some(editing) = editing {
+            editing.root.remove_css_class("renaming");
             editing.label_slot.remove(&editing.edit_box);
             editing
                 .label_slot
@@ -3015,7 +3099,12 @@ impl DesktopView {
         while let Some(child) = submenu.first_child() {
             submenu.remove(&child);
         }
-        submenu.set_size_request(220, -1);
+        let submenu_width = if page == MenuPage::Properties {
+            300
+        } else {
+            220
+        };
+        submenu.set_size_request(submenu_width, -1);
 
         match page {
             MenuPage::Sort => {
@@ -3067,6 +3156,10 @@ impl DesktopView {
                     );
                 }
             }
+            MenuPage::Properties => {
+                self.menu_heading_in(&submenu, "Properties");
+                self.append_properties(&submenu);
+            }
         }
 
         submenu.set_visible(true);
@@ -3084,7 +3177,7 @@ impl DesktopView {
         self.menu_action_button("Copy", "view.copy");
         self.menu_action_button("Cut", "view.cut");
         self.menu_separator();
-        self.menu_action_button("Properties", "view.properties");
+        self.menu_submenu_button("Properties", MenuPage::Properties);
         self.place_panel();
     }
 
@@ -3496,7 +3589,7 @@ impl DesktopView {
         self.place_panel();
     }
 
-    fn show_properties(self: &Rc<Self>, x: f64, y: f64) {
+    fn append_properties(&self, container: &gtk::Box) {
         let items = self.selected_items();
         if items.is_empty() {
             return;
@@ -3517,13 +3610,20 @@ impl DesktopView {
             gio::content_type_get_description(&first.content_type).to_string()
         };
 
+        property_row(container, "Name", &name);
+        property_row(container, "Type", &kind);
+        property_row(container, "Size", &format_size(total_size));
+        property_row(container, "Modified", &format_time(modified));
+    }
+
+    fn show_properties(self: &Rc<Self>, x: f64, y: f64) {
+        if self.selected_items().is_empty() {
+            return;
+        }
         self.menu_anchor.set((x, y));
         self.open_panel(300);
         self.menu_heading("Properties");
-        property_row(&self.panel(), "Name", &name);
-        property_row(&self.panel(), "Type", &kind);
-        property_row(&self.panel(), "Size", &format_size(total_size));
-        property_row(&self.panel(), "Modified", &format_time(modified));
+        self.append_properties(&self.panel());
         self.place_panel();
     }
 
@@ -3823,6 +3923,21 @@ fn item_widget(
     }
 }
 
+fn rename_editor_width(geometry: &GridGeometry) -> i32 {
+    let inner = (geometry.cell_w - geometry.selection_padding * 2).max(24);
+    (inner - 12).max(24).min(inner)
+}
+
+fn rename_editor_height(geometry: &GridGeometry, labels_visible: bool) -> i32 {
+    if labels_visible {
+        let max_height =
+            (geometry.cell_h - geometry.selection_padding - geometry.icon_size - 10).max(24);
+        (geometry.label_height.max(24) + 8).min(max_height)
+    } else {
+        (geometry.cell_h - geometry.selection_padding * 2).max(24)
+    }
+}
+
 fn valid_new_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
@@ -4077,6 +4192,28 @@ mod tests {
         assert_eq!(geometry.label_height, 0);
         assert_eq!(geometry.rows, 8);
         assert!(geometry.rows > rows_with_labels);
+    }
+
+    #[test]
+    fn rename_editor_stays_inside_small_and_hidden_label_cells() {
+        let mut geometry = GridGeometry::new(1920, 1172, 32, 12, 10);
+        geometry.selection_padding = 8;
+        let inner_width = geometry.cell_w - geometry.selection_padding * 2;
+        assert!(rename_editor_width(&geometry) <= inner_width);
+        assert!(
+            rename_editor_height(&geometry, true)
+                <= geometry.cell_h - geometry.selection_padding - geometry.icon_size - 6
+        );
+
+        let mut hidden = geometry;
+        hidden.set_labels_hidden(1172, 10);
+        let content_height = hidden.cell_h - hidden.selection_padding * 2;
+        assert!(rename_editor_height(&hidden, false) <= content_height);
+
+        let mut normal = GridGeometry::new(1920, 1172, 96, 12, 10);
+        normal.selection_padding = 10;
+        assert_eq!(rename_editor_width(&normal), 112);
+        assert_eq!(rename_editor_height(&normal, true), 42);
     }
 
     fn test_item(name: &str) -> DesktopItem {

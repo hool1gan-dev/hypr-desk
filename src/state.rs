@@ -236,8 +236,8 @@ impl AppState {
         let background_alpha = (100 - settings.menu_transparency) as f64 / 100.0;
         let border_alpha = settings.menu_border_opacity as f64 / 100.0;
         let css = format!(
-            ".desk-menu {{\n  background-color: alpha(@desk_theme_surface_container, {background_alpha:.3});\n  border-width: {}px;\n  border-style: solid;\n  border-color: alpha(@desk_theme_outline, {border_alpha:.3});\n}}\n",
-            settings.menu_border_width
+            ".desk-menu {{\n  background-color: alpha(@desk_theme_surface_container, {background_alpha:.3});\n  border-width: {}px;\n  border-style: solid;\n  border-color: alpha(@desk_theme_outline, {border_alpha:.3});\n}}\n.desk-rename-entry, .desk-rename-error {{\n  font-size: {}pt;\n}}\n",
+            settings.menu_border_width, settings.label_font_size
         );
         if let Some(provider) = self.appearance.borrow().as_ref() {
             provider.load_from_string(&css);
