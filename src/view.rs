@@ -99,6 +99,7 @@ pub struct DesktopView {
     pointer: Cell<(f64, f64)>,
     pending_edit: RefCell<Option<(String, Instant)>>,
     deferred_relayout: Cell<bool>,
+    relayout_source: RefCell<Option<glib::SourceId>>,
     model_listener: Cell<u64>,
     preview: RefCell<Option<Rc<PreviewWidgets>>>,
     preview_current: RefCell<Option<String>>,
@@ -115,9 +116,29 @@ struct ItemWidget {
     label_slot_size: (i32, i32),
     labels_visible: bool,
     full_name: String,
-    fingerprint: String,
+    content_type: String,
+    fingerprint: ItemFingerprint,
     is_image: bool,
+    selected: Cell<bool>,
     thumbnail_applied: Cell<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ItemFingerprint {
+    is_dir: bool,
+    is_image: bool,
+    size: i64,
+    modified: i64,
+    modified_usec: i64,
+    icon_size: i32,
+    font_size: i32,
+    cell_w: i32,
+    cell_h: i32,
+    selection_padding: i32,
+    name_max_chars: i32,
+    name_ellipsis: NameEllipsis,
+    show_labels: bool,
+    scale: i32,
 }
 
 struct Editing {
@@ -191,6 +212,7 @@ enum MenuPage {
     IconSize,
     CleanupDirection,
     Properties,
+    OpenWith,
 }
 
 impl Drop for DesktopView {
@@ -335,6 +357,7 @@ impl DesktopView {
             pointer: Cell::new((100.0, 100.0)),
             pending_edit: RefCell::new(None),
             deferred_relayout: Cell::new(false),
+            relayout_source: RefCell::new(None),
             model_listener: Cell::new(0),
             preview: RefCell::new(None),
             preview_current: RefCell::new(None),
@@ -355,7 +378,7 @@ impl DesktopView {
         view.canvas.connect_resize(move |_, width, height| {
             if let Some(view) = weak.upgrade() {
                 view.size.set((width, height));
-                view.relayout();
+                view.schedule_relayout();
             }
         });
 
@@ -422,6 +445,7 @@ impl DesktopView {
             &self.folder_pulse_source,
             &self.reservation_source,
             &self.thumb_retry_source,
+            &self.relayout_source,
         ] {
             if let Some(source) = source.borrow_mut().take() {
                 source.remove();
@@ -738,7 +762,24 @@ impl DesktopView {
         }
     }
 
+    fn schedule_relayout(&self) {
+        if self.relayout_source.borrow().is_some() {
+            return;
+        }
+        let weak = self.this.borrow().clone();
+        let id = glib::idle_add_local_once(move || {
+            if let Some(view) = weak.upgrade() {
+                *view.relayout_source.borrow_mut() = None;
+                view.relayout();
+            }
+        });
+        *self.relayout_source.borrow_mut() = Some(id);
+    }
+
     fn relayout(&self) {
+        if let Some(source) = self.relayout_source.borrow_mut().take() {
+            source.remove();
+        }
         let (width, height) = self.size.get();
         if width <= 0 || height <= 0 {
             return;
@@ -752,7 +793,6 @@ impl DesktopView {
 
         let (
             items,
-            existing,
             icon_size,
             label_font_size,
             grid_padding,
@@ -768,7 +808,6 @@ impl DesktopView {
             (
                 self.model
                     .visible_items(settings.show_hidden, settings.sort),
-                self.model.all_filenames(),
                 settings.icon_size,
                 settings.label_font_size,
                 settings.grid_padding,
@@ -785,9 +824,9 @@ impl DesktopView {
                     .unwrap_or_default(),
             )
         };
-        let present: HashSet<String> = existing.into_iter().collect();
-        let stored = self.prune_reserved_slots(stored, &present);
-        let reserved: HashSet<String> = self.reserved_slots.borrow().keys().cloned().collect();
+        let stored = self.prune_reserved_slots(stored);
+        let reserved_slots = self.reserved_slots.borrow();
+        let reserved: HashSet<&str> = reserved_slots.keys().map(String::as_str).collect();
 
         self.prune_selection(&items);
         let previous_geometry = *self.geometry.borrow();
@@ -819,7 +858,6 @@ impl DesktopView {
         );
 
         *self.geometry.borrow_mut() = Some(geometry);
-        *self.assignments.borrow_mut() = assignments.clone();
         *self.cell_map.borrow_mut() = assignments
             .iter()
             .map(|(filename, cell)| (*cell, filename.clone()))
@@ -848,6 +886,7 @@ impl DesktopView {
             .filter_map(|item| assignments.get(&item.filename).map(|cell| (item, *cell)))
             .collect();
         let icon_theme = self.icon_theme.borrow().clone();
+        let label_attributes = label_attributes(label_font_size);
         placed.sort_by_key(|(_, cell)| *cell);
         let max_row = placed.iter().map(|(_, cell)| cell.1).max().unwrap_or(0);
         let pages = (max_row / geometry.rows + 1).max(1);
@@ -857,30 +896,22 @@ impl DesktopView {
             .iter()
             .map(|(item, _)| item.filename.clone())
             .collect();
+        *self.assignments.borrow_mut() = assignments;
 
-        let selection = self.selection.borrow().clone();
-        println!(
-            "hypr-desk: relayout {}x{} items={} fixed={}x{} page={}/{}",
-            width,
-            height,
-            items.len(),
-            self.fixed.width(),
-            self.fixed.height(),
-            page + 1,
-            pages
-        );
-        let page_names: HashSet<String> = placed
+        let selection = self.selection.borrow();
+        let page_names: HashSet<&str> = placed
             .iter()
             .filter(|(_, (_, row))| geometry.page_of(*row) == page)
-            .map(|(item, _)| item.filename.clone())
+            .map(|(item, _)| item.filename.as_str())
             .collect();
         let stale: Vec<String> = self
             .widgets
             .borrow()
             .keys()
-            .filter(|name| !page_names.contains(*name))
+            .filter(|name| !page_names.contains(name.as_str()))
             .cloned()
             .collect();
+        drop(page_names);
         for name in stale {
             if let Some(widget) = self.widgets.borrow_mut().remove(&name) {
                 self.fixed.remove(&widget.root);
@@ -894,18 +925,35 @@ impl DesktopView {
             let fingerprint = item_fingerprint(item, &geometry);
             let existing = self.widgets.borrow().get(&item.filename).cloned();
             let (widget, is_new) = match existing {
-                Some(widget) if widget.fingerprint == fingerprint => (widget, false),
+                Some(widget)
+                    if widget.full_name == item.name
+                        && widget.content_type == item.content_type
+                        && widget.fingerprint == fingerprint =>
+                {
+                    (widget, false)
+                }
                 Some(widget) => {
                     self.fixed.remove(&widget.root);
-                    (item_widget(item, &geometry, &icon_theme), true)
+                    (
+                        item_widget(item, &geometry, &icon_theme, &label_attributes),
+                        true,
+                    )
                 }
-                None => (item_widget(item, &geometry, &icon_theme), true),
+                None => (
+                    item_widget(item, &geometry, &icon_theme, &label_attributes),
+                    true,
+                ),
             };
-            if selection.contains(&item.filename) {
-                widget.root.add_css_class("selected");
-            } else {
-                widget.root.remove_css_class("selected");
+            let selected = selection.iter().any(|name| name == &item.filename);
+            if widget.selected.get() != selected {
+                if selected {
+                    widget.root.add_css_class("selected");
+                } else {
+                    widget.root.remove_css_class("selected");
+                }
+                widget.selected.set(selected);
             }
+            let needs_thumbnail = item.is_image && !widget.thumbnail_applied.get();
             if is_new {
                 self.fixed.put(&widget.root, x as f64, y as f64);
                 self.attach_drag_source(item, &widget.root);
@@ -915,18 +963,12 @@ impl DesktopView {
             self.widgets
                 .borrow_mut()
                 .insert(item.filename.clone(), widget);
-            if item.is_image {
-                let needs_thumbnail = self
-                    .widgets
-                    .borrow()
-                    .get(&item.filename)
-                    .map(|widget| !widget.thumbnail_applied.get())
-                    .unwrap_or(true);
-                if needs_thumbnail {
-                    self.request_thumbnail(item, geometry.icon_size);
-                }
+            if needs_thumbnail {
+                self.request_thumbnail(item, geometry.icon_size);
             }
         }
+        drop(selection);
+        drop(reserved_slots);
         self.update_page_indicator();
         self.schedule_thumbnail_retry();
     }
@@ -972,6 +1014,7 @@ impl DesktopView {
         };
         if next != current {
             self.page.set(next);
+            self.thumb_retry_attempts.set(0);
             self.relayout();
         }
     }
@@ -1140,11 +1183,16 @@ impl DesktopView {
     fn update_selection_styles(&self) {
         let selection = self.selection.borrow();
         for (filename, widget) in self.widgets.borrow().iter() {
-            if selection.contains(filename) {
+            let selected = selection.iter().any(|name| name == filename);
+            if widget.selected.get() == selected {
+                continue;
+            }
+            if selected {
                 widget.root.add_css_class("selected");
             } else {
                 widget.root.remove_css_class("selected");
             }
+            widget.selected.set(selected);
         }
     }
 
@@ -1283,13 +1331,12 @@ impl DesktopView {
     fn prune_reserved_slots(
         &self,
         mut stored: HashMap<String, [i32; 2]>,
-        present: &HashSet<String>,
     ) -> HashMap<String, [i32; 2]> {
         let mut expired = Vec::new();
         {
             let mut reserved = self.reserved_slots.borrow_mut();
             reserved.retain(|name, started| {
-                if present.contains(name) || !stored.contains_key(name) {
+                if self.model.contains(name) || !stored.contains_key(name) {
                     return false;
                 }
                 if started.elapsed() >= SLOT_RESERVATION {
@@ -1300,7 +1347,7 @@ impl DesktopView {
                 }
             });
             for name in stored.keys() {
-                if !present.contains(name) && !reserved.contains_key(name) {
+                if !self.model.contains(name) && !reserved.contains_key(name) {
                     reserved.insert(name.clone(), Instant::now());
                 }
             }
@@ -1409,6 +1456,24 @@ impl DesktopView {
         }
     }
 
+    fn request_missing_thumbnails(&self) {
+        let Some(geometry) = *self.geometry.borrow() else {
+            return;
+        };
+        let names: Vec<String> = self
+            .widgets
+            .borrow()
+            .iter()
+            .filter(|(_, widget)| widget.is_image && !widget.thumbnail_applied.get())
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in names {
+            if let Some(item) = self.model.item(&name) {
+                self.request_thumbnail(&item, geometry.icon_size);
+            }
+        }
+    }
+
     fn schedule_thumbnail_retry(&self) {
         if self.thumb_retry_source.borrow().is_some()
             || self.thumb_retry_attempts.get() >= THUMB_RETRY_LIMIT
@@ -1440,7 +1505,8 @@ impl DesktopView {
             let attempts = view.thumb_retry_attempts.get().saturating_add(1);
             view.thumb_retry_attempts.set(attempts);
             if attempts <= THUMB_RETRY_LIMIT {
-                view.relayout();
+                view.request_missing_thumbnails();
+                view.schedule_thumbnail_retry();
             }
         });
         *self.thumb_retry_source.borrow_mut() = Some(id);
@@ -1600,11 +1666,14 @@ impl DesktopView {
             }
             targets.push((name.clone(), (target_column as usize, target_row as usize)));
         }
-        let conflicts = targets.iter().any(|(_, target)| {
-            assignments
-                .iter()
-                .any(|(name, cell)| cell == target && !selected.contains(name.as_str()))
-        });
+        let conflicts = {
+            let cell_map = self.cell_map.borrow();
+            targets.iter().any(|(_, target)| {
+                cell_map
+                    .get(target)
+                    .is_some_and(|name| !selected.contains(name.as_str()))
+            })
+        };
         if conflicts {
             return false;
         }
@@ -3668,10 +3737,6 @@ impl DesktopView {
         let group = gio::SimpleActionGroup::new();
         add_action(&group, self, "open", |view| view.open_selection());
         add_action(&group, self, "preview", |view| view.show_preview());
-        add_action(&group, self, "open-with", |view| {
-            let (x, y) = view.pointer.get();
-            view.show_open_with(x, y);
-        });
         add_action(&group, self, "rename", |view| view.rename_selected());
         add_action(&group, self, "trash", |view| view.trash_selection());
         add_action(&group, self, "copy", |view| view.set_clipboard(false));
@@ -3813,6 +3878,7 @@ impl DesktopView {
                 self.menu_heading_in(&submenu, "Properties");
                 self.append_properties(&submenu);
             }
+            MenuPage::OpenWith => self.build_open_with_submenu(&submenu),
         }
 
         submenu.set_visible(true);
@@ -3824,7 +3890,7 @@ impl DesktopView {
         self.open_panel(220);
         self.menu_action_button("Open", "view.open");
         self.menu_action_button("Quick Look", "view.preview");
-        self.menu_action_button("Open With…", "view.open-with");
+        self.menu_submenu_button("Open With…", MenuPage::OpenWith);
         self.menu_button("Rename", true, |view| view.rename_selected());
         self.menu_action_button("Move to Trash", "view.trash");
         self.menu_separator();
@@ -4167,7 +4233,9 @@ impl DesktopView {
         self.panel().append(&separator);
     }
 
-    fn show_open_with(self: &Rc<Self>, x: f64, y: f64) {
+    fn build_open_with_submenu(self: &Rc<Self>, submenu: &gtk::Box) {
+        self.menu_heading_in(submenu, "Open With…");
+
         let items = self.selected_items();
         let Some(first) = items.first() else {
             return;
@@ -4181,12 +4249,14 @@ impl DesktopView {
         apps.retain(|app| app.should_show() && (app.supports_uris() || app.supports_files()));
         apps.sort_by_key(|app| app.display_name().to_lowercase().to_string());
 
-        self.menu_anchor.set((x, y));
-        self.open_panel(340);
-        self.menu_heading("Open With…");
+        let files: Vec<gio::File> = items.iter().map(|item| item.file.clone()).collect();
+        let uris: Vec<String> = files.iter().map(|file| file.uri().to_string()).collect();
 
+        let app_count = apps.len();
         let list = gtk::ListBox::new();
         list.add_css_class("desk-open-with");
+        list.set_selection_mode(gtk::SelectionMode::None);
+        list.set_valign(Align::Start);
         if apps.is_empty() {
             let label = gtk::Label::new(Some("No applications found"));
             label.set_margin_top(12);
@@ -4202,6 +4272,7 @@ impl DesktopView {
             let label = gtk::Label::new(Some(app.display_name().as_str()));
             label.set_xalign(0.0);
             label.set_hexpand(true);
+            label.set_max_width_chars(40);
             label.set_ellipsize(pango::EllipsizeMode::End);
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
             row.append(&image);
@@ -4211,8 +4282,8 @@ impl DesktopView {
             button.add_css_class("desk-menu-item");
             button.set_halign(Align::Fill);
 
-            let files: Vec<gio::File> = items.iter().map(|item| item.file.clone()).collect();
-            let uris: Vec<String> = files.iter().map(|file| file.uri().to_string()).collect();
+            let files = files.clone();
+            let uris = uris.clone();
             let supports_uris = app.supports_uris();
             let weak = Rc::downgrade(self);
             button.connect_clicked(move |_| {
@@ -4225,23 +4296,26 @@ impl DesktopView {
                     app.launch(&files, None::<&gio::AppLaunchContext>)
                 };
                 if let Some(view) = weak.upgrade() {
+                    view.close_panel();
                     if let Err(err) = result {
                         view.show_error("Open With failed", &err.to_string());
                     }
-                    view.close_panel();
                 }
             });
             list.append(&button);
         }
 
-        let scrolled = gtk::ScrolledWindow::new();
-        scrolled.set_child(Some(&list));
-        scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-        scrolled.set_min_content_height(120);
-        scrolled.set_max_content_height(420);
-        scrolled.set_size_request(320, -1);
-        self.panel().append(&scrolled);
-        self.place_panel();
+        if app_count > 8 {
+            let scrolled = gtk::ScrolledWindow::new();
+            scrolled.set_child(Some(&list));
+            scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+            scrolled.set_propagate_natural_width(true);
+            scrolled.set_propagate_natural_height(true);
+            scrolled.set_max_content_height(420);
+            submenu.append(&scrolled);
+        } else {
+            submenu.append(&list);
+        }
     }
 
     fn append_properties(&self, container: &gtk::Box) {
@@ -4375,7 +4449,7 @@ fn compute_assignments(
     items: &[DesktopItem],
     geometry: &GridGeometry,
     stored: &HashMap<String, [i32; 2]>,
-    reserved: &HashSet<String>,
+    reserved: &HashSet<&str>,
     alignment: CleanupAlignment,
     previous: Option<&GridGeometry>,
     compact_page_zero: bool,
@@ -4407,7 +4481,7 @@ fn compute_assignments(
     }
 
     for (filename, position) in stored {
-        if !reserved.contains(filename) {
+        if !reserved.contains(filename.as_str()) {
             continue;
         }
         if position[0] < 0 || position[1] < 0 {
@@ -4482,10 +4556,17 @@ fn apply_icon_image(
     image.set_pixel_size(size);
 }
 
+fn label_attributes(font_size: i32) -> pango::AttrList {
+    let attributes = pango::AttrList::new();
+    attributes.insert(pango::AttrSize::new(font_size * pango::SCALE));
+    attributes
+}
+
 fn item_widget(
     item: &DesktopItem,
     geometry: &GridGeometry,
     icon_theme: &gtk::IconTheme,
+    attributes: &pango::AttrList,
 ) -> ItemWidget {
     let image = gtk::Image::new();
     apply_icon_image(
@@ -4520,9 +4601,7 @@ fn item_widget(
     );
     let label = gtk::Label::new(Some(&display_name));
     label.add_css_class("desk-label");
-    let attributes = pango::AttrList::new();
-    attributes.insert(pango::AttrSize::new(geometry.font_size * pango::SCALE));
-    label.set_attributes(Some(&attributes));
+    label.set_attributes(Some(attributes));
     label.set_wrap(true);
     label.set_wrap_mode(pango::WrapMode::WordChar);
     label.set_lines(2);
@@ -4572,8 +4651,10 @@ fn item_widget(
         label_slot_size,
         labels_visible: geometry.show_labels,
         full_name: item.name.clone(),
+        content_type: item.content_type.clone(),
         fingerprint: item_fingerprint(item, geometry),
         is_image: item.is_image,
+        selected: Cell::new(false),
         thumbnail_applied: Cell::new(false),
     }
 }
@@ -4676,23 +4757,23 @@ fn split_file_name(filename: &str) -> (String, String) {
     (filename.to_string(), String::new())
 }
 
-fn item_fingerprint(item: &DesktopItem, geometry: &GridGeometry) -> String {
-    format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}",
-        item.name,
-        item.is_image,
-        item.size,
-        item.modified_usec,
-        geometry.icon_size,
-        geometry.font_size,
-        geometry.cell_w,
-        geometry.cell_h,
-        geometry.selection_padding,
-        geometry.name_max_chars,
-        geometry.name_ellipsis,
-        geometry.show_labels,
-        geometry.scale
-    )
+fn item_fingerprint(item: &DesktopItem, geometry: &GridGeometry) -> ItemFingerprint {
+    ItemFingerprint {
+        is_dir: item.is_dir,
+        is_image: item.is_image,
+        size: item.size,
+        modified: item.modified,
+        modified_usec: item.modified_usec,
+        icon_size: geometry.icon_size,
+        font_size: geometry.font_size,
+        cell_w: geometry.cell_w,
+        cell_h: geometry.cell_h,
+        selection_padding: geometry.selection_padding,
+        name_max_chars: geometry.name_max_chars,
+        name_ellipsis: geometry.name_ellipsis,
+        show_labels: geometry.show_labels,
+        scale: geometry.scale,
+    }
 }
 
 fn add_action<F: Fn(&Rc<DesktopView>) + 'static>(
@@ -4959,6 +5040,25 @@ mod tests {
     }
 
     #[test]
+    fn fingerprint_tracks_metadata_and_layout() {
+        let item = test_item("a.txt");
+        let geometry = GridGeometry::new(1920, 1172, 96, 12, 16);
+        let base = item_fingerprint(&item, &geometry);
+
+        let mut modified = item.clone();
+        modified.modified = 1;
+        assert_ne!(base, item_fingerprint(&modified, &geometry));
+
+        let mut directory = item.clone();
+        directory.is_dir = true;
+        assert_ne!(base, item_fingerprint(&directory, &geometry));
+
+        let mut resized = geometry;
+        resized.icon_size += 1;
+        assert_ne!(base, item_fingerprint(&item, &resized));
+    }
+
+    #[test]
     fn shrinking_the_grid_rehomes_page_one_overflow() {
         let items = vec![test_item("a.txt"), test_item("b.txt"), test_item("c.txt")];
         let mut previous = GridGeometry::new(1920, 1172, 96, 12, 32);
@@ -4975,7 +5075,7 @@ mod tests {
             &items,
             &geometry,
             &stored,
-            &HashSet::new(),
+            &HashSet::<&str>::new(),
             CleanupAlignment::Top,
             Some(&previous),
             true,

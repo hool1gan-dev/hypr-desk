@@ -236,8 +236,9 @@ fn load_css() {
             font-size: 12pt;
             line-height: 1.05;
         }
-        .desk-open-with button {
-            padding: 4px 8px;
+        .desk-open-with,
+        .desk-open-with row {
+            background-color: transparent;
         }
         .desk-menu-scrim {
             background-color: transparent;

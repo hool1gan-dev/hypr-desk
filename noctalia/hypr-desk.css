@@ -65,6 +65,11 @@
     color: @desk_theme_primary;
 }
 
+.desk-open-with,
+.desk-open-with row {
+    background-color: transparent;
+}
+
 .desk-tooltip {
     background-color: alpha(@desk_theme_surface_container, 0.97);
     color: @desk_theme_on_surface;

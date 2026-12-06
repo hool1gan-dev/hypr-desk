@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -35,6 +36,7 @@ pub struct DesktopItem {
 pub struct DesktopModel {
     dir: PathBuf,
     items: RefCell<Vec<DesktopItem>>,
+    item_index: RefCell<HashMap<String, usize>>,
     listeners: RefCell<Vec<ChangeListener>>,
     next_listener: Cell<u64>,
     generation: Cell<u64>,
@@ -63,6 +65,7 @@ impl DesktopModel {
         Rc::new(Self {
             dir,
             items: RefCell::new(Vec::new()),
+            item_index: RefCell::new(HashMap::new()),
             listeners: RefCell::new(Vec::new()),
             next_listener: Cell::new(0),
             generation: Cell::new(0),
@@ -119,17 +122,6 @@ impl DesktopModel {
         );
     }
 
-    /// Every filename currently present in the model, including hidden items.
-    /// This is the existence set used for position retention; visibility is a
-    /// separate concern handled by `visible_items`.
-    pub fn all_filenames(&self) -> Vec<String> {
-        self.items
-            .borrow()
-            .iter()
-            .map(|item| item.filename.clone())
-            .collect()
-    }
-
     pub fn visible_items(&self, show_hidden: bool, sort: SortMode) -> Vec<DesktopItem> {
         let mut items: Vec<DesktopItem> = self
             .items
@@ -168,22 +160,24 @@ impl DesktopModel {
         items
     }
 
+    pub fn contains(&self, filename: &str) -> bool {
+        self.item_index.borrow().contains_key(filename)
+    }
+
     pub fn item(&self, filename: &str) -> Option<DesktopItem> {
-        self.items
-            .borrow()
-            .iter()
-            .find(|item| item.filename == filename)
-            .cloned()
+        let index = *self.item_index.borrow().get(filename)?;
+        self.items.borrow().get(index).cloned()
     }
 
     pub fn items_by_filenames(&self, filenames: &[String]) -> Vec<DesktopItem> {
+        let index = self.item_index.borrow();
         let items = self.items.borrow();
         filenames
             .iter()
             .filter_map(|filename| {
-                items
-                    .iter()
-                    .find(|item| &item.filename == filename)
+                index
+                    .get(filename)
+                    .and_then(|index| items.get(*index))
                     .cloned()
             })
             .collect()
@@ -276,7 +270,13 @@ impl DesktopModel {
             "hypr-desk: enumerated {count} entries from {}",
             self.dir.display()
         );
+        let item_index = items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (item.filename.clone(), index))
+            .collect();
         *self.items.borrow_mut() = items;
+        *self.item_index.borrow_mut() = item_index;
         self.notify();
     }
 
@@ -355,4 +355,50 @@ fn item_from_info(dir: &std::path::Path, info: &gio::FileInfo) -> Option<Desktop
         thumbnail_valid,
         is_image,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_item(filename: &str) -> DesktopItem {
+        DesktopItem {
+            file: gio::File::for_path(format!("/tmp/{filename}")),
+            filename: filename.to_string(),
+            name: filename.to_string(),
+            sort_key: filename.to_string(),
+            content_type: "text/plain".to_string(),
+            icon: gio::ThemedIcon::new("text-x-generic").upcast(),
+            is_hidden: false,
+            is_dir: false,
+            size: 0,
+            modified: 0,
+            modified_usec: 0,
+            thumbnail_path: None,
+            thumbnail_valid: false,
+            is_image: false,
+        }
+    }
+
+    #[test]
+    fn item_index_tracks_the_finished_snapshot() {
+        let dir = std::env::temp_dir().join(format!("hypr-desk-model-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let model = DesktopModel::new(dir.clone());
+        model.finish(0, vec![test_item("a.txt"), test_item("b.txt")]);
+
+        assert!(model.contains("a.txt"));
+        assert!(!model.contains("missing.txt"));
+        assert_eq!(model.item("b.txt").unwrap().filename, "b.txt");
+        let found = model.items_by_filenames(&["b.txt".to_string(), "a.txt".to_string()]);
+        assert_eq!(
+            found
+                .iter()
+                .map(|item| item.filename.as_str())
+                .collect::<Vec<_>>(),
+            vec!["b.txt", "a.txt"]
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
