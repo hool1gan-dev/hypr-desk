@@ -14,8 +14,9 @@ who want desktop icons without giving up their compositor.
 
 ## Status
 
-`0.5.0` — Quick Look release, built and tested on the setup described below.
-Other wlr-layer-shell compositors may work, but they are not supported.
+`0.6.0` — performance and structure release, built and tested on the setup
+described below. Other wlr-layer-shell compositors may work, but they are not
+supported.
 
 ## Tested on
 
@@ -31,7 +32,7 @@ readers, or desktops other than mine. Expect rough edges if your setup differs.
 
 ## Performance
 
-Measured on the setup above with the 0.5.0 release build:
+Measured on the setup above with the 0.6.0 release build:
 
 - Idle CPU: **0.00%** in repeated 5-second samples (a 10-second sample can show
   a single scheduler tick).
