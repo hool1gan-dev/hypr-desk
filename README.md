@@ -42,6 +42,9 @@ Measured on the setup above with the 0.5.0 release build:
 - Quick Look peaks around 100 MB while stepping through large images and returns
   to about 80 MB after closing. Preview decodes use one allocator arena, bypass
   the shared thumbnail cache, and are trimmed on close.
+- A release-mode synthetic layout benchmark at 1,000 items completes the pure
+  assignment/order pass in about 0.5 ms; widget creation is limited to the
+  visible page.
 - The release build passes 32 tests, `cargo fmt --check`, and a clean
   `cargo clippy --all-targets --locked -- -D warnings`.
 

@@ -231,3 +231,92 @@ pub(super) fn ordered_filenames(assignments: &HashMap<String, (usize, usize)>) -
         .map(|(filename, _)| filename.clone())
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gtk::gio::prelude::*;
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    fn test_item(index: usize) -> DesktopItem {
+        DesktopItem {
+            file: gtk::gio::File::for_path(format!("/tmp/scale-{index}.txt")),
+            filename: format!("scale-{index}.txt"),
+            name: format!("scale-{index}.txt"),
+            sort_key: format!("scale-{index}.txt"),
+            content_type: "text/plain".to_string(),
+            icon: gtk::gio::ThemedIcon::new("text-x-generic").upcast(),
+            is_hidden: false,
+            is_dir: false,
+            size: index as i64,
+            modified: index as i64,
+            modified_usec: 0,
+            thumbnail_path: None,
+            thumbnail_valid: false,
+            is_image: false,
+        }
+    }
+
+    #[test]
+    #[ignore = "scale benchmark"]
+    fn benchmark_layout_scales() {
+        let geometry = GridGeometry::new(1920, 1172, 96, 10, 10);
+        for count in [6usize, 100, 500, 1000] {
+            let items: Vec<DesktopItem> = (0..count).map(test_item).collect();
+            let stored: HashMap<String, [i32; 2]> = items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    (
+                        item.filename.clone(),
+                        [
+                            (index % geometry.columns) as i32,
+                            (index / geometry.columns) as i32,
+                        ],
+                    )
+                })
+                .collect();
+
+            let iterations = if count >= 500 { 20 } else { 50 };
+            let mut layout_elapsed = std::time::Duration::ZERO;
+            let mut sort_elapsed = std::time::Duration::ZERO;
+            let mut fingerprint_elapsed = std::time::Duration::ZERO;
+
+            for _ in 0..iterations {
+                let start = Instant::now();
+                let (assignments, fixes) = compute_assignments(
+                    &items,
+                    &geometry,
+                    &stored,
+                    &HashSet::new(),
+                    CleanupAlignment::Top,
+                    None,
+                    false,
+                );
+                black_box(&fixes);
+                black_box(ordered_filenames(&assignments));
+                layout_elapsed += start.elapsed();
+
+                let start = Instant::now();
+                let mut visible = items.clone();
+                visible.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+                black_box(&visible);
+                sort_elapsed += start.elapsed();
+
+                let start = Instant::now();
+                for item in &items {
+                    black_box(item_fingerprint(item, &geometry));
+                }
+                fingerprint_elapsed += start.elapsed();
+            }
+
+            println!(
+                "items={count:4} layout={:8.3}ms sort+clone={:8.3}ms fingerprint={:8.3}ms",
+                layout_elapsed.as_secs_f64() * 1000.0 / iterations as f64,
+                sort_elapsed.as_secs_f64() * 1000.0 / iterations as f64,
+                fingerprint_elapsed.as_secs_f64() * 1000.0 / iterations as f64,
+            );
+        }
+    }
+}
