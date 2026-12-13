@@ -5,11 +5,12 @@ use gtk::{Align, gdk, gio, glib, pango};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use super::{DesktopView, format_size, format_time, property_row};
-use crate::persist::{CleanupAlignment, SortMode};
+use crate::persist::{CleanupAlignment, SortDirection, SortMode};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MenuPage {
     Sort,
+    SortDirection,
     IconSize,
     CleanupDirection,
     Properties,
@@ -37,6 +38,7 @@ impl DesktopView {
         }
         self.menu_separator();
         self.menu_submenu_button("Sort By", MenuPage::Sort);
+        self.menu_submenu_button("Sort Direction", MenuPage::SortDirection);
         self.menu_action_button("Clean Up", "view.clean-up");
         self.menu_submenu_button("Clean Up Direction", MenuPage::CleanupDirection);
         self.menu_submenu_button("Icon Size", MenuPage::IconSize);
@@ -86,6 +88,24 @@ impl DesktopView {
                     self.menu_choice_button_in(&submenu, label, current == sort, move |view| {
                         view.activate(&action, None);
                     });
+                }
+            }
+            MenuPage::SortDirection => {
+                self.menu_heading_in(&submenu, "Sort Direction");
+                let current = self.settings.borrow().sort_direction;
+                for (direction, label) in [
+                    (SortDirection::Auto, "Default"),
+                    (SortDirection::Ascending, "Ascending"),
+                    (SortDirection::Descending, "Descending"),
+                ] {
+                    self.menu_choice_button_in(
+                        &submenu,
+                        label,
+                        current == direction,
+                        move |view| {
+                            view.set_sort_direction(direction);
+                        },
+                    );
                 }
             }
             MenuPage::CleanupDirection => {

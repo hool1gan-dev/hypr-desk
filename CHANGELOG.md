@@ -12,6 +12,11 @@
 - `preview_max_width` and `preview_max_height` config options cap the Quick Look
   panel. Large images and PDFs are fitted inside the cap instead of expanding
   the panel over a dock or bar.
+- New **Sort Direction** menu with Default, Ascending, and Descending options,
+  plus a `sort_direction` config key.
+- `auto_cleanup` config option (default true) reflows the desktop when new files
+  are added, so new items land in their sorted position without a manual Clean
+  Up. Additions only; deletions and renames do not trigger it.
 
 ## 0.6.0 — 2026-12-05
 

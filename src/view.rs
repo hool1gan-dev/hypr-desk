@@ -9,7 +9,7 @@ use gtk::{Align, gdk, gio, glib, pango};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::model::{DesktopItem, DesktopModel};
-use crate::persist::{CleanupAlignment, Persistence, Settings, SortMode};
+use crate::persist::{CleanupAlignment, Persistence, Settings, SortDirection, SortMode};
 use crate::state::AppState;
 use crate::thumbnails::{ThumbCallback, ThumbJob, ThumbKey, ThumbnailService};
 use crate::transfer::{self, Source, TransferEvent, TransferManager, path_exists};
@@ -96,6 +96,8 @@ pub struct DesktopView {
     pending_edit: RefCell<Option<(String, Instant)>>,
     deferred_relayout: Cell<bool>,
     relayout_source: RefCell<Option<glib::SourceId>>,
+    known_items: RefCell<HashSet<String>>,
+    known_initialized: Cell<bool>,
     model_listener: Cell<u64>,
     preview: RefCell<Option<Rc<PreviewWidgets>>>,
     preview_current: RefCell<Option<String>>,
@@ -242,6 +244,9 @@ impl DesktopView {
         tooltip.set_halign(Align::Start);
         tooltip.set_valign(Align::Start);
 
+        let known_items = model.filenames().into_iter().collect();
+        let known_initialized = model.is_loaded();
+
         let root = gtk::Overlay::new();
         root.set_child(Some(&canvas));
         root.add_overlay(&fixed);
@@ -310,6 +315,8 @@ impl DesktopView {
             pending_edit: RefCell::new(None),
             deferred_relayout: Cell::new(false),
             relayout_source: RefCell::new(None),
+            known_items: RefCell::new(known_items),
+            known_initialized: Cell::new(known_initialized),
             model_listener: Cell::new(0),
             preview: RefCell::new(None),
             preview_current: RefCell::new(None),
@@ -336,11 +343,30 @@ impl DesktopView {
 
         let weak = Rc::downgrade(&view);
         let listener = view.model.connect_changed(move || {
-            if let Some(view) = weak.upgrade() {
-                view.thumb_retry_attempts.set(0);
+            let Some(view) = weak.upgrade() else {
+                return;
+            };
+            view.thumb_retry_attempts.set(0);
+
+            let current = view.model.filenames();
+            let initialized = view.known_initialized.replace(true);
+            if !initialized {
+                *view.known_items.borrow_mut() = current.into_iter().collect();
                 view.relayout();
                 view.process_pending_edit();
+                return;
             }
+
+            let only_added = has_only_additions(&view.known_items.borrow(), &current);
+            *view.known_items.borrow_mut() = current.into_iter().collect();
+
+            let auto_cleanup = view.settings.borrow().auto_cleanup;
+            if only_added && auto_cleanup && view.editing.borrow().is_none() {
+                view.clean_up();
+            } else {
+                view.relayout();
+            }
+            view.process_pending_edit();
         });
         view.model_listener.set(listener);
 
@@ -423,7 +449,11 @@ impl DesktopView {
         let names: Vec<String> = {
             let settings = self.settings.borrow();
             self.model
-                .visible_items(settings.show_hidden, settings.sort)
+                .visible_items(
+                    settings.show_hidden,
+                    settings.sort,
+                    settings.sort_descending(),
+                )
                 .into_iter()
                 .map(|item| item.filename)
                 .collect()
@@ -454,7 +484,6 @@ impl DesktopView {
             settings.positions.clone()
         };
         self.persistence.save_layout_debounced(&positions);
-        println!("hypr-desk: cleaned up {} items", names.len());
     }
 
     fn relayout(&self) {
@@ -487,8 +516,11 @@ impl DesktopView {
         ) = {
             let settings = self.settings.borrow();
             (
-                self.model
-                    .visible_items(settings.show_hidden, settings.sort),
+                self.model.visible_items(
+                    settings.show_hidden,
+                    settings.sort,
+                    settings.sort_descending(),
+                ),
                 settings.icon_size,
                 settings.label_font_size,
                 settings.grid_padding,
@@ -2289,6 +2321,20 @@ impl DesktopView {
         println!("hypr-desk: sort = {sort:?}");
     }
 
+    fn set_sort_direction(&self, direction: SortDirection) {
+        if let Some(host) = self.host.upgrade() {
+            host.set_sort_direction(direction);
+            return;
+        }
+        let config = {
+            let mut settings = self.settings.borrow_mut();
+            settings.sort_direction = direction;
+            settings.config()
+        };
+        self.persistence.save_config_debounced(&config);
+        self.clean_up();
+    }
+
     fn toggle_labels(&self) {
         let hidden = self.settings.borrow().hide_labels;
         if let Some(host) = self.host.upgrade() {
@@ -2358,6 +2404,14 @@ impl DesktopView {
         });
         self.root.insert_action_group("view", Some(&group));
     }
+}
+
+fn has_only_additions(known: &HashSet<String>, current: &[String]) -> bool {
+    let current_names: HashSet<&str> = current.iter().map(String::as_str).collect();
+    current.iter().any(|name| !known.contains(name))
+        && !known
+            .iter()
+            .any(|name| !current_names.contains(name.as_str()))
 }
 
 fn add_action<F: Fn(&Rc<DesktopView>) + 'static>(
@@ -2526,6 +2580,30 @@ mod tests {
             thumbnail_valid: false,
             is_image: false,
         }
+    }
+
+    #[test]
+    fn only_additions_trigger_auto_cleanup() {
+        let known: HashSet<String> = ["a.txt".to_string(), "b.txt".to_string()]
+            .into_iter()
+            .collect();
+        assert!(has_only_additions(
+            &known,
+            &[
+                "a.txt".to_string(),
+                "b.txt".to_string(),
+                "c.txt".to_string()
+            ]
+        ));
+        assert!(!has_only_additions(
+            &known,
+            &["a.txt".to_string(), "b.txt".to_string()]
+        ));
+        assert!(!has_only_additions(&known, &["a.txt".to_string()]));
+        assert!(!has_only_additions(
+            &known,
+            &["a.txt".to_string(), "c.txt".to_string()]
+        ));
     }
 
     #[test]

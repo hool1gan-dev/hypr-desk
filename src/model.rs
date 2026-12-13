@@ -37,6 +37,7 @@ pub struct DesktopModel {
     dir: PathBuf,
     items: RefCell<Vec<DesktopItem>>,
     item_index: RefCell<HashMap<String, usize>>,
+    loaded: Cell<bool>,
     listeners: RefCell<Vec<ChangeListener>>,
     next_listener: Cell<u64>,
     generation: Cell<u64>,
@@ -66,6 +67,7 @@ impl DesktopModel {
             dir,
             items: RefCell::new(Vec::new()),
             item_index: RefCell::new(HashMap::new()),
+            loaded: Cell::new(false),
             listeners: RefCell::new(Vec::new()),
             next_listener: Cell::new(0),
             generation: Cell::new(0),
@@ -100,6 +102,7 @@ impl DesktopModel {
     pub fn reload(self: &Rc<Self>) {
         let generation = self.generation.get().wrapping_add(1);
         self.generation.set(generation);
+        self.loaded.set(false);
 
         let model = Rc::clone(self);
         let file = gio::File::for_path(&self.dir);
@@ -122,7 +125,12 @@ impl DesktopModel {
         );
     }
 
-    pub fn visible_items(&self, show_hidden: bool, sort: SortMode) -> Vec<DesktopItem> {
+    pub fn visible_items(
+        &self,
+        show_hidden: bool,
+        sort: SortMode,
+        descending: bool,
+    ) -> Vec<DesktopItem> {
         let mut items: Vec<DesktopItem> = self
             .items
             .borrow()
@@ -130,34 +138,43 @@ impl DesktopModel {
             .filter(|item| show_hidden || !item.is_hidden)
             .cloned()
             .collect();
-        match sort {
-            SortMode::Name => items.sort_by(|a, b| {
-                a.sort_key
+        items.sort_by(|a, b| {
+            let order = match sort {
+                SortMode::Name => a
+                    .sort_key
                     .cmp(&b.sort_key)
-                    .then_with(|| a.filename.cmp(&b.filename))
-            }),
-            SortMode::Kind => items.sort_by(|a, b| {
-                (a.is_dir, &a.content_type, &a.sort_key, &a.filename).cmp(&(
+                    .then_with(|| a.filename.cmp(&b.filename)),
+                SortMode::Kind => (a.is_dir, &a.content_type, &a.sort_key, &a.filename).cmp(&(
                     b.is_dir,
                     &b.content_type,
                     &b.sort_key,
                     &b.filename,
-                ))
-            }),
-            SortMode::Modified => items.sort_by(|a, b| {
-                (b.modified, b.modified_usec)
-                    .cmp(&(a.modified, a.modified_usec))
+                )),
+                SortMode::Modified => (a.modified, a.modified_usec)
+                    .cmp(&(b.modified, b.modified_usec))
                     .then_with(|| a.sort_key.cmp(&b.sort_key))
-                    .then_with(|| a.filename.cmp(&b.filename))
-            }),
-            SortMode::Size => items.sort_by(|a, b| {
-                b.size
-                    .cmp(&a.size)
+                    .then_with(|| a.filename.cmp(&b.filename)),
+                SortMode::Size => a
+                    .size
+                    .cmp(&b.size)
                     .then_with(|| a.sort_key.cmp(&b.sort_key))
-                    .then_with(|| a.filename.cmp(&b.filename))
-            }),
-        }
+                    .then_with(|| a.filename.cmp(&b.filename)),
+            };
+            if descending { order.reverse() } else { order }
+        });
         items
+    }
+
+    pub fn filenames(&self) -> Vec<String> {
+        self.items
+            .borrow()
+            .iter()
+            .map(|item| item.filename.clone())
+            .collect()
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        self.loaded.get()
     }
 
     pub fn contains(&self, filename: &str) -> bool {
@@ -277,6 +294,7 @@ impl DesktopModel {
             .collect();
         *self.items.borrow_mut() = items;
         *self.item_index.borrow_mut() = item_index;
+        self.loaded.set(true);
         self.notify();
     }
 
@@ -378,6 +396,47 @@ mod tests {
             thumbnail_valid: false,
             is_image: false,
         }
+    }
+
+    #[test]
+    fn sort_direction_reverses_modified_and_size() {
+        let dir = std::env::temp_dir().join(format!("hypr-desk-model-sort-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let model = DesktopModel::new(dir.clone());
+        let mut older = test_item("older.txt");
+        older.modified = 1;
+        older.modified_usec = 0;
+        older.size = 10;
+        let mut newer = test_item("newer.txt");
+        newer.modified = 2;
+        newer.modified_usec = 0;
+        newer.size = 20;
+        model.finish(0, vec![older, newer]);
+
+        let names = |items: Vec<DesktopItem>| {
+            items
+                .iter()
+                .map(|item| item.filename.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(model.visible_items(false, SortMode::Modified, false)),
+            vec!["older.txt", "newer.txt"]
+        );
+        assert_eq!(
+            names(model.visible_items(false, SortMode::Modified, true)),
+            vec!["newer.txt", "older.txt"]
+        );
+        assert_eq!(
+            names(model.visible_items(false, SortMode::Size, false)),
+            vec!["older.txt", "newer.txt"]
+        );
+        assert_eq!(
+            names(model.visible_items(false, SortMode::Size, true)),
+            vec!["newer.txt", "older.txt"]
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

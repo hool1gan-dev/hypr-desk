@@ -9,7 +9,7 @@ use gtk::glib;
 use gtk::prelude::*;
 
 use crate::model::{DesktopModel, desktop_dir};
-use crate::persist::{CleanupAlignment, Monitors, Persistence, Settings, SortMode};
+use crate::persist::{CleanupAlignment, Monitors, Persistence, Settings, SortDirection, SortMode};
 use crate::thumbnails::ThumbnailService;
 use crate::transfer::TransferManager;
 use crate::trust::TrustStore;
@@ -262,6 +262,8 @@ impl AppState {
             settings.label_font_size = config.label_font_size;
             settings.show_hidden = config.show_hidden;
             settings.sort = config.sort;
+            settings.sort_direction = config.sort_direction;
+            settings.auto_cleanup = config.auto_cleanup;
             settings.monitors = config.monitors;
             settings.grid_padding = config.grid_padding;
             settings.menu_transparency = config.menu_transparency;
@@ -435,6 +437,19 @@ impl AppState {
             view.clean_up();
         }
         println!("hypr-desk: sort = {sort:?}");
+    }
+
+    pub fn set_sort_direction(&self, direction: SortDirection) {
+        let config = {
+            let mut settings = self.settings.borrow_mut();
+            settings.sort_direction = direction;
+            settings.config()
+        };
+        self.persistence.save_config_debounced(&config);
+        let views: Vec<Rc<DesktopView>> = self.views.borrow().values().cloned().collect();
+        for view in views {
+            view.clean_up();
+        }
     }
 
     pub fn migrate_rename(&self, old_name: &str, new_name: &str) {

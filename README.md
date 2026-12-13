@@ -46,7 +46,7 @@ Measured on the setup above with the 0.6.0 release build:
 - A release-mode synthetic layout benchmark at 1,000 items completes the pure
   assignment/order pass in about 0.5 ms; widget creation is limited to the
   visible page.
-- The release build passes 33 tests, `cargo fmt --check`, and a clean
+- The release build passes 35 tests, `cargo fmt --check`, and a clean
   `cargo clippy --all-targets --locked -- -D warnings`.
 
 ## What this is
@@ -201,6 +201,8 @@ label_font_size = 12    # 8..24
 grid_padding = 16       # 0..64
 show_hidden = false
 sort = "name"           # name | kind | modified | size
+sort_direction = "auto"  # auto | ascending | descending
+auto_cleanup = true      # reflow when new files are added
 monitors = "primary"    # primary | all | ["eDP-1", "HDMI-A-1"]
                         # "primary" means the first monitor reported by GDK;
                         # an unmatched connector list falls back to it with a warning.
@@ -221,6 +223,16 @@ cleanup_alignment = "top"    # top | bottom | left | right
 
 Changes are picked up automatically. The context menu and CLI also write this
 file.
+
+`sort_direction = "auto"` keeps the historical direction for each sort mode
+(name/kind ascending, modified/size descending). Set it to `"ascending"` or
+`"descending"` to override that for every mode. The empty-desktop menu exposes
+the same choices under **Sort Direction**.
+
+With `auto_cleanup = true`, adding new files reflows the desktop using the
+current sort and Clean Up alignment, so a new screenshot appears in its sorted
+position. Deletions and renames do not trigger a reflow. Set it to `false` to
+keep manual positions on additions.
 
 hypr-desk follows the active GTK icon theme. If that theme is missing a usable
 `folder` icon, it falls back to `gtk-icon-theme-name` from
@@ -272,9 +284,9 @@ hypr-desk reload
 - F2 and right-click Rename edit the filename inline; Delete moves to trash.
 - Ctrl+A selects all; Ctrl+C/Ctrl+X/Ctrl+V copy, cut, and paste.
 - Arrow keys move the selection focus.
-- Right-click empty space for New Folder/New Text File, Sort By, Clean Up,
-  Clean Up Direction, Icon Size, hidden files, Hide Labels, and Open Desktop
-  Folder.
+- Right-click empty space for New Folder/New Text File, Sort By, Sort Direction,
+  Clean Up, Clean Up Direction, Icon Size, hidden files, Hide Labels, and Open
+  Desktop Folder.
 - Right-click an item for Open, Quick Look, Open With, Rename, Move to Trash,
   Copy, Cut, and Properties.
 

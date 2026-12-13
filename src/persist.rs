@@ -65,6 +65,15 @@ pub enum SortMode {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SortDirection {
+    #[default]
+    Auto,
+    Ascending,
+    Descending,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NameEllipsis {
     #[default]
@@ -136,6 +145,10 @@ pub struct Config {
     #[serde(default)]
     pub sort: SortMode,
     #[serde(default)]
+    pub sort_direction: SortDirection,
+    #[serde(default = "default_auto_cleanup")]
+    pub auto_cleanup: bool,
+    #[serde(default)]
     pub monitors: Monitors,
     #[serde(default = "default_grid_padding")]
     pub grid_padding: i32,
@@ -172,6 +185,8 @@ impl Default for Config {
             label_font_size: DEFAULT_LABEL_FONT_SIZE,
             show_hidden: false,
             sort: SortMode::Name,
+            sort_direction: SortDirection::Auto,
+            auto_cleanup: true,
             monitors: Monitors::Primary,
             grid_padding: DEFAULT_GRID_PADDING,
             menu_transparency: DEFAULT_MENU_TRANSPARENCY,
@@ -234,6 +249,8 @@ pub struct Settings {
     pub label_font_size: i32,
     pub show_hidden: bool,
     pub sort: SortMode,
+    pub sort_direction: SortDirection,
+    pub auto_cleanup: bool,
     pub monitors: Monitors,
     pub grid_padding: i32,
     pub menu_transparency: i32,
@@ -264,6 +281,8 @@ impl Settings {
             label_font_size: config.label_font_size,
             show_hidden: config.show_hidden,
             sort: config.sort,
+            sort_direction: config.sort_direction,
+            auto_cleanup: config.auto_cleanup,
             monitors: config.monitors,
             grid_padding: config.grid_padding,
             menu_transparency: config.menu_transparency,
@@ -288,6 +307,8 @@ impl Settings {
             label_font_size: self.label_font_size,
             show_hidden: self.show_hidden,
             sort: self.sort,
+            sort_direction: self.sort_direction,
+            auto_cleanup: self.auto_cleanup,
             monitors: self.monitors.clone(),
             grid_padding: self.grid_padding,
             menu_transparency: self.menu_transparency,
@@ -308,10 +329,22 @@ impl Settings {
     pub fn clamp_icon_size(size: i32) -> i32 {
         size.clamp(MIN_ICON_SIZE, MAX_ICON_SIZE)
     }
+
+    pub fn sort_descending(&self) -> bool {
+        match self.sort_direction {
+            SortDirection::Ascending => false,
+            SortDirection::Descending => true,
+            SortDirection::Auto => matches!(self.sort, SortMode::Modified | SortMode::Size),
+        }
+    }
 }
 
 fn default_menu_transparency() -> i32 {
     DEFAULT_MENU_TRANSPARENCY
+}
+
+fn default_auto_cleanup() -> bool {
+    true
 }
 
 fn default_preview_dim() -> i32 {
@@ -890,6 +923,8 @@ mod tests {
         assert_eq!(config.preview_dim, DEFAULT_PREVIEW_DIM);
         assert_eq!(config.preview_max_width, DEFAULT_PREVIEW_MAX_WIDTH);
         assert_eq!(config.preview_max_height, DEFAULT_PREVIEW_MAX_HEIGHT);
+        assert_eq!(config.sort_direction, SortDirection::Auto);
+        assert!(config.auto_cleanup);
 
         let mut config = Config {
             preview_dim: MAX_PREVIEW_DIM + 1,
