@@ -11,6 +11,17 @@
 @define-color desk_theme_outline {{ colors.outline_variant.default.hex }};
 @define-color desk_theme_error {{ colors.error.default.hex }};
 
+.desk-items {
+    --accent-bg-color: alpha(@desk_theme_primary, 0.02);
+}
+
+.desk-items:drop(active),
+.desk-items:drop(active):focus {
+    border-color: alpha(@desk_theme_primary, 0.02);
+    outline-color: alpha(@desk_theme_primary, 0.02);
+    box-shadow: inset 0 0 0 1px alpha(@desk_theme_primary, 0.02);
+}
+
 .desk-item:hover {
     background-color: alpha(@desk_theme_on_surface, 0.08);
 }

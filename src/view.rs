@@ -193,6 +193,7 @@ impl DesktopView {
         canvas.set_vexpand(true);
 
         let fixed = gtk::Fixed::new();
+        fixed.add_css_class("desk-items");
         fixed.set_hexpand(true);
         fixed.set_vexpand(true);
         fixed.set_halign(Align::Fill);
@@ -382,7 +383,6 @@ impl DesktopView {
 
         view
     }
-
     pub fn refresh(&self) {
         self.relayout();
     }

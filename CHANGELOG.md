@@ -10,6 +10,8 @@
 - Clean Up and automatic cleanup now remove positions and reserved slots for
   deleted files before reflowing. New items no longer skip the expected
   column/row because a stale position is treated as occupied.
+- The desktop drop outline is now visually suppressed while still producing
+  the repaint needed for drag icons to render reliably.
 
 ## 0.7.0 — 2026-12-12
 
