@@ -108,7 +108,22 @@ impl DesktopView {
             return None;
         }
 
-        Some(file_content_provider(&files))
+        let file_provider = file_content_provider(&files);
+        let Some(icon) = self.drag_icon_paintable(filename) else {
+            return Some(file_provider);
+        };
+        let icon_provider = gdk::ContentProvider::for_value(&icon.to_value());
+        Some(gdk::ContentProvider::new_union(&[
+            icon_provider,
+            file_provider,
+        ]))
+    }
+
+    fn drag_icon_paintable(&self, filename: &str) -> Option<gdk::Paintable> {
+        self.widgets
+            .borrow()
+            .get(filename)
+            .and_then(|widget| widget.image.paintable())
     }
 
     fn internal_drop_names(&self, value: &glib::Value) -> Vec<String> {
