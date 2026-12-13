@@ -266,6 +266,8 @@ impl AppState {
             settings.grid_padding = config.grid_padding;
             settings.menu_transparency = config.menu_transparency;
             settings.preview_dim = config.preview_dim;
+            settings.preview_max_width = config.preview_max_width;
+            settings.preview_max_height = config.preview_max_height;
             settings.menu_border_opacity = config.menu_border_opacity;
             settings.menu_border_width = config.menu_border_width;
             settings.selection_padding = config.selection_padding;

@@ -9,6 +9,9 @@
 
 - `preview_dim` config option (0–100 percent, default 58) for the Quick Look
   background dim. Changes apply live without restarting.
+- `preview_max_width` and `preview_max_height` config options cap the Quick Look
+  panel. Large images and PDFs are fitted inside the cap instead of expanding
+  the panel over a dock or bar.
 
 ## 0.6.0 — 2026-12-05
 

@@ -14,6 +14,8 @@ const PREVIEW_DECODE_MAX: i32 = PREVIEW_IMAGE_SIZE;
 const PREVIEW_TEXT_MAX_BYTES: u64 = 256 * 1024;
 const PREVIEW_TEXT_MAX_LINES: usize = 2000;
 const PDF_RENDER_TIMEOUT_SECONDS: u32 = 10;
+const PREVIEW_CHROME_WIDTH: i32 = 24;
+const PREVIEW_CHROME_HEIGHT: i32 = 160;
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn trim_heap() {
@@ -79,8 +81,12 @@ impl DesktopView {
         panel.set_halign(Align::Center);
         panel.set_valign(Align::Center);
         let monitor_geometry = self.monitor.geometry();
-        let panel_width = (monitor_geometry.width() * 4 / 5).clamp(520, 1100);
-        let panel_height = (monitor_geometry.height() * 4 / 5).clamp(360, 820);
+        let (max_width, max_height) = {
+            let settings = self.settings.borrow();
+            (settings.preview_max_width, settings.preview_max_height)
+        };
+        let panel_width = (monitor_geometry.width() * 4 / 5).clamp(520, max_width);
+        let panel_height = (monitor_geometry.height() * 4 / 5).clamp(360, max_height);
         panel.set_size_request(panel_width, panel_height);
 
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -120,6 +126,19 @@ impl DesktopView {
         let stack = gtk::Stack::new();
         stack.set_hexpand(true);
         stack.set_vexpand(true);
+
+        let stage_scroll = gtk::ScrolledWindow::new();
+        stage_scroll.set_has_frame(false);
+        stage_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Never);
+        stage_scroll.set_propagate_natural_width(false);
+        stage_scroll.set_propagate_natural_height(false);
+        stage_scroll.set_hexpand(true);
+        stage_scroll.set_vexpand(true);
+        stage_scroll.set_size_request(
+            (panel_width - PREVIEW_CHROME_WIDTH).max(1),
+            (panel_height - PREVIEW_CHROME_HEIGHT).max(1),
+        );
+        stage_scroll.set_child(Some(&stack));
 
         let picture = gtk::Picture::new();
         picture.set_content_fit(gtk::ContentFit::Contain);
@@ -162,7 +181,7 @@ impl DesktopView {
         fallback.append(&fallback_label);
         stack.add_named(&fallback, Some("fallback"));
 
-        stage.append(&stack);
+        stage.append(&stage_scroll);
 
         let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         footer.set_hexpand(true);

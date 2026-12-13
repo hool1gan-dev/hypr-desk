@@ -213,6 +213,10 @@ window.desk-preview-window {
     background-color: alpha(@desk_theme_on_surface, 0.04);
     border-radius: 8px;
 }
+.desk-preview-stage scrolledwindow,
+.desk-preview-stage viewport {
+    background-color: transparent;
+}
 .desk-preview-text {
     color: @desk_theme_on_surface;
     font-family: monospace;

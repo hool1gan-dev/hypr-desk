@@ -27,6 +27,12 @@ pub const MAX_MENU_TRANSPARENCY: i32 = 90;
 pub const DEFAULT_PREVIEW_DIM: i32 = 58;
 pub const MIN_PREVIEW_DIM: i32 = 0;
 pub const MAX_PREVIEW_DIM: i32 = 100;
+pub const DEFAULT_PREVIEW_MAX_WIDTH: i32 = 1100;
+pub const MIN_PREVIEW_MAX_WIDTH: i32 = 520;
+pub const MAX_PREVIEW_MAX_WIDTH: i32 = 4096;
+pub const DEFAULT_PREVIEW_MAX_HEIGHT: i32 = 820;
+pub const MIN_PREVIEW_MAX_HEIGHT: i32 = 360;
+pub const MAX_PREVIEW_MAX_HEIGHT: i32 = 4096;
 pub const DEFAULT_MENU_BORDER_OPACITY: i32 = 100;
 pub const MIN_MENU_BORDER_OPACITY: i32 = 0;
 pub const MAX_MENU_BORDER_OPACITY: i32 = 100;
@@ -137,6 +143,10 @@ pub struct Config {
     pub menu_transparency: i32,
     #[serde(default = "default_preview_dim")]
     pub preview_dim: i32,
+    #[serde(default = "default_preview_max_width")]
+    pub preview_max_width: i32,
+    #[serde(default = "default_preview_max_height")]
+    pub preview_max_height: i32,
     #[serde(default = "default_menu_border_opacity")]
     pub menu_border_opacity: i32,
     #[serde(default = "default_menu_border_width")]
@@ -166,6 +176,8 @@ impl Default for Config {
             grid_padding: DEFAULT_GRID_PADDING,
             menu_transparency: DEFAULT_MENU_TRANSPARENCY,
             preview_dim: DEFAULT_PREVIEW_DIM,
+            preview_max_width: DEFAULT_PREVIEW_MAX_WIDTH,
+            preview_max_height: DEFAULT_PREVIEW_MAX_HEIGHT,
             menu_border_opacity: DEFAULT_MENU_BORDER_OPACITY,
             menu_border_width: DEFAULT_MENU_BORDER_WIDTH,
             selection_padding: DEFAULT_SELECTION_PADDING,
@@ -189,6 +201,12 @@ impl Config {
             .menu_transparency
             .clamp(MIN_MENU_TRANSPARENCY, MAX_MENU_TRANSPARENCY);
         self.preview_dim = self.preview_dim.clamp(MIN_PREVIEW_DIM, MAX_PREVIEW_DIM);
+        self.preview_max_width = self
+            .preview_max_width
+            .clamp(MIN_PREVIEW_MAX_WIDTH, MAX_PREVIEW_MAX_WIDTH);
+        self.preview_max_height = self
+            .preview_max_height
+            .clamp(MIN_PREVIEW_MAX_HEIGHT, MAX_PREVIEW_MAX_HEIGHT);
         self.menu_border_opacity = self
             .menu_border_opacity
             .clamp(MIN_MENU_BORDER_OPACITY, MAX_MENU_BORDER_OPACITY);
@@ -220,6 +238,8 @@ pub struct Settings {
     pub grid_padding: i32,
     pub menu_transparency: i32,
     pub preview_dim: i32,
+    pub preview_max_width: i32,
+    pub preview_max_height: i32,
     pub menu_border_opacity: i32,
     pub menu_border_width: i32,
     pub selection_padding: i32,
@@ -248,6 +268,8 @@ impl Settings {
             grid_padding: config.grid_padding,
             menu_transparency: config.menu_transparency,
             preview_dim: config.preview_dim,
+            preview_max_width: config.preview_max_width,
+            preview_max_height: config.preview_max_height,
             menu_border_opacity: config.menu_border_opacity,
             menu_border_width: config.menu_border_width,
             selection_padding: config.selection_padding,
@@ -270,6 +292,8 @@ impl Settings {
             grid_padding: self.grid_padding,
             menu_transparency: self.menu_transparency,
             preview_dim: self.preview_dim,
+            preview_max_width: self.preview_max_width,
+            preview_max_height: self.preview_max_height,
             menu_border_opacity: self.menu_border_opacity,
             menu_border_width: self.menu_border_width,
             selection_padding: self.selection_padding,
@@ -292,6 +316,14 @@ fn default_menu_transparency() -> i32 {
 
 fn default_preview_dim() -> i32 {
     DEFAULT_PREVIEW_DIM
+}
+
+fn default_preview_max_width() -> i32 {
+    DEFAULT_PREVIEW_MAX_WIDTH
+}
+
+fn default_preview_max_height() -> i32 {
+    DEFAULT_PREVIEW_MAX_HEIGHT
 }
 
 fn default_menu_border_opacity() -> i32 {
@@ -856,17 +888,27 @@ mod tests {
     fn preview_dim_defaults_and_clamps() {
         let config: Config = toml::from_str("icon_size = 48").unwrap();
         assert_eq!(config.preview_dim, DEFAULT_PREVIEW_DIM);
+        assert_eq!(config.preview_max_width, DEFAULT_PREVIEW_MAX_WIDTH);
+        assert_eq!(config.preview_max_height, DEFAULT_PREVIEW_MAX_HEIGHT);
 
         let mut config = Config {
             preview_dim: MAX_PREVIEW_DIM + 1,
+            preview_max_width: MAX_PREVIEW_MAX_WIDTH + 1,
+            preview_max_height: MIN_PREVIEW_MAX_HEIGHT - 1,
             ..Config::default()
         };
         config.normalize();
         assert_eq!(config.preview_dim, MAX_PREVIEW_DIM);
+        assert_eq!(config.preview_max_width, MAX_PREVIEW_MAX_WIDTH);
+        assert_eq!(config.preview_max_height, MIN_PREVIEW_MAX_HEIGHT);
 
         config.preview_dim = MIN_PREVIEW_DIM - 1;
+        config.preview_max_width = MIN_PREVIEW_MAX_WIDTH - 1;
+        config.preview_max_height = MAX_PREVIEW_MAX_HEIGHT + 1;
         config.normalize();
         assert_eq!(config.preview_dim, MIN_PREVIEW_DIM);
+        assert_eq!(config.preview_max_width, MIN_PREVIEW_MAX_WIDTH);
+        assert_eq!(config.preview_max_height, MAX_PREVIEW_MAX_HEIGHT);
     }
 
     #[test]

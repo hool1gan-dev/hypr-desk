@@ -207,6 +207,8 @@ monitors = "primary"    # primary | all | ["eDP-1", "HDMI-A-1"]
 
 menu_transparency = 50       # 0..90 percent transparent
 preview_dim = 58             # 0..100 percent dark overlay behind Quick Look
+preview_max_width = 1100     # 520..4096 pixels; caps the preview panel
+preview_max_height = 820     # 360..4096 pixels; lower it to clear a dock
 menu_border_opacity = 100    # 0..100 percent of the themed border colour
 menu_border_width = 1        # 0..4 pixels
 selection_padding = 8        # 0..24 pixels around the selection glow
@@ -240,6 +242,11 @@ sizes so the icon and label cannot overflow the selection cell. The default
 `preview_dim` controls the dark overlay behind Quick Look. `0` leaves the
 desktop fully visible, while `100` uses an opaque black backdrop. Changes apply
 live.
+
+`preview_max_width` and `preview_max_height` cap the preview panel. Images and
+PDFs are fitted inside that cap instead of expanding the panel to their natural
+size. Lower `preview_max_height` if the panel overlaps a bottom dock or bar;
+the new size is used the next time Quick Look opens.
 
 Changing icon size, label size, or grid padding rehomes icons that no longer
 fit on the first page into free cells there and saves the corrected positions.
