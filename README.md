@@ -14,7 +14,7 @@ who want desktop icons without giving up their compositor.
 
 ## Status
 
-`0.6.0` — performance and structure release, built and tested on the setup
+`0.7.0` — sorting and preview controls release, built and tested on the setup
 described below. Other wlr-layer-shell compositors may work, but they are not
 supported.
 
@@ -32,7 +32,7 @@ readers, or desktops other than mine. Expect rough edges if your setup differs.
 
 ## Performance
 
-Measured on the setup above with the 0.6.0 release build:
+Measured on the setup above with the 0.7.0 release build:
 
 - Idle CPU: **0.00%** in repeated 5-second samples (a 10-second sample can show
   a single scheduler tick).
@@ -46,6 +46,8 @@ Measured on the setup above with the 0.6.0 release build:
 - A release-mode synthetic layout benchmark at 1,000 items completes the pure
   assignment/order pass in about 0.5 ms; widget creation is limited to the
   visible page.
+- Automatic cleanup and sort-direction checks only run on filesystem-change
+  notifications; idle behavior is unchanged.
 - The release build passes 35 tests, `cargo fmt --check`, and a clean
   `cargo clippy --all-targets --locked -- -D warnings`.
 
