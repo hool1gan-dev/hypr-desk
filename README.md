@@ -48,7 +48,7 @@ Measured on the setup above with the 0.7.0 release build:
   visible page.
 - Automatic cleanup and sort-direction checks only run on filesystem-change
   notifications; idle behavior is unchanged.
-- The release build passes 35 tests, `cargo fmt --check`, and a clean
+- The release build passes 36 tests, `cargo fmt --check`, and a clean
   `cargo clippy --all-targets --locked -- -D warnings`.
 
 ## What this is

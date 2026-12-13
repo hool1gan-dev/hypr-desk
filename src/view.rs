@@ -459,13 +459,16 @@ impl DesktopView {
                 .collect()
         };
 
+        let visible_names: HashSet<&str> = names.iter().map(String::as_str).collect();
         {
             let mut settings = self.settings.borrow_mut();
             if let Some(map) = settings.positions.get_mut(&self.monitor_name) {
-                for name in &names {
-                    map.remove(name);
-                }
+                prune_cleanup_positions(map, &visible_names, |name| self.model.contains(name));
             }
+        }
+        self.reserved_slots.borrow_mut().clear();
+        if let Some(source) = self.reservation_source.borrow_mut().take() {
+            source.remove();
         }
         self.relayout();
 
@@ -2406,6 +2409,14 @@ impl DesktopView {
     }
 }
 
+fn prune_cleanup_positions(
+    positions: &mut HashMap<String, [i32; 2]>,
+    visible_names: &HashSet<&str>,
+    exists: impl Fn(&str) -> bool,
+) {
+    positions.retain(|name, _| !visible_names.contains(name.as_str()) && exists(name));
+}
+
 fn has_only_additions(known: &HashSet<String>, current: &[String]) -> bool {
     let current_names: HashSet<&str> = current.iter().map(String::as_str).collect();
     current.iter().any(|name| !known.contains(name))
@@ -2580,6 +2591,21 @@ mod tests {
             thumbnail_valid: false,
             is_image: false,
         }
+    }
+
+    #[test]
+    fn cleanup_removes_visible_and_stale_positions() {
+        let mut positions = HashMap::from([
+            ("visible.txt".to_string(), [1, 1]),
+            ("hidden.txt".to_string(), [2, 2]),
+            ("deleted.txt".to_string(), [3, 3]),
+        ]);
+        let visible: HashSet<&str> = ["visible.txt"].into_iter().collect();
+        prune_cleanup_positions(&mut positions, &visible, |name| name == "hidden.txt");
+        assert_eq!(
+            positions,
+            HashMap::from([("hidden.txt".to_string(), [2, 2])])
+        );
     }
 
     #[test]
