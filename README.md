@@ -46,7 +46,7 @@ Measured on the setup above with the 0.6.0 release build:
 - A release-mode synthetic layout benchmark at 1,000 items completes the pure
   assignment/order pass in about 0.5 ms; widget creation is limited to the
   visible page.
-- The release build passes 32 tests, `cargo fmt --check`, and a clean
+- The release build passes 33 tests, `cargo fmt --check`, and a clean
   `cargo clippy --all-targets --locked -- -D warnings`.
 
 ## What this is
@@ -206,6 +206,7 @@ monitors = "primary"    # primary | all | ["eDP-1", "HDMI-A-1"]
                         # an unmatched connector list falls back to it with a warning.
 
 menu_transparency = 50       # 0..90 percent transparent
+preview_dim = 58             # 0..100 percent dark overlay behind Quick Look
 menu_border_opacity = 100    # 0..100 percent of the themed border colour
 menu_border_width = 1        # 0..4 pixels
 selection_padding = 8        # 0..24 pixels around the selection glow
@@ -235,6 +236,10 @@ threshold behaviour.
 `selection_padding` is capped by the available cell spacing at small icon
 sizes so the icon and label cannot overflow the selection cell. The default
 8px is unaffected at the default icon size.
+
+`preview_dim` controls the dark overlay behind Quick Look. `0` leaves the
+desktop fully visible, while `100` uses an opaque black backdrop. Changes apply
+live.
 
 Changing icon size, label size, or grid padding rehomes icons that no longer
 fit on the first page into free cells there and saves the corrected positions.

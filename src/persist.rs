@@ -24,6 +24,9 @@ pub const MAX_GRID_PADDING: i32 = 64;
 pub const DEFAULT_MENU_TRANSPARENCY: i32 = 50;
 pub const MIN_MENU_TRANSPARENCY: i32 = 0;
 pub const MAX_MENU_TRANSPARENCY: i32 = 90;
+pub const DEFAULT_PREVIEW_DIM: i32 = 58;
+pub const MIN_PREVIEW_DIM: i32 = 0;
+pub const MAX_PREVIEW_DIM: i32 = 100;
 pub const DEFAULT_MENU_BORDER_OPACITY: i32 = 100;
 pub const MIN_MENU_BORDER_OPACITY: i32 = 0;
 pub const MAX_MENU_BORDER_OPACITY: i32 = 100;
@@ -132,6 +135,8 @@ pub struct Config {
     pub grid_padding: i32,
     #[serde(default = "default_menu_transparency")]
     pub menu_transparency: i32,
+    #[serde(default = "default_preview_dim")]
+    pub preview_dim: i32,
     #[serde(default = "default_menu_border_opacity")]
     pub menu_border_opacity: i32,
     #[serde(default = "default_menu_border_width")]
@@ -160,6 +165,7 @@ impl Default for Config {
             monitors: Monitors::Primary,
             grid_padding: DEFAULT_GRID_PADDING,
             menu_transparency: DEFAULT_MENU_TRANSPARENCY,
+            preview_dim: DEFAULT_PREVIEW_DIM,
             menu_border_opacity: DEFAULT_MENU_BORDER_OPACITY,
             menu_border_width: DEFAULT_MENU_BORDER_WIDTH,
             selection_padding: DEFAULT_SELECTION_PADDING,
@@ -182,6 +188,7 @@ impl Config {
         self.menu_transparency = self
             .menu_transparency
             .clamp(MIN_MENU_TRANSPARENCY, MAX_MENU_TRANSPARENCY);
+        self.preview_dim = self.preview_dim.clamp(MIN_PREVIEW_DIM, MAX_PREVIEW_DIM);
         self.menu_border_opacity = self
             .menu_border_opacity
             .clamp(MIN_MENU_BORDER_OPACITY, MAX_MENU_BORDER_OPACITY);
@@ -212,6 +219,7 @@ pub struct Settings {
     pub monitors: Monitors,
     pub grid_padding: i32,
     pub menu_transparency: i32,
+    pub preview_dim: i32,
     pub menu_border_opacity: i32,
     pub menu_border_width: i32,
     pub selection_padding: i32,
@@ -239,6 +247,7 @@ impl Settings {
             monitors: config.monitors,
             grid_padding: config.grid_padding,
             menu_transparency: config.menu_transparency,
+            preview_dim: config.preview_dim,
             menu_border_opacity: config.menu_border_opacity,
             menu_border_width: config.menu_border_width,
             selection_padding: config.selection_padding,
@@ -260,6 +269,7 @@ impl Settings {
             monitors: self.monitors.clone(),
             grid_padding: self.grid_padding,
             menu_transparency: self.menu_transparency,
+            preview_dim: self.preview_dim,
             menu_border_opacity: self.menu_border_opacity,
             menu_border_width: self.menu_border_width,
             selection_padding: self.selection_padding,
@@ -278,6 +288,10 @@ impl Settings {
 
 fn default_menu_transparency() -> i32 {
     DEFAULT_MENU_TRANSPARENCY
+}
+
+fn default_preview_dim() -> i32 {
+    DEFAULT_PREVIEW_DIM
 }
 
 fn default_menu_border_opacity() -> i32 {
@@ -836,6 +850,23 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn preview_dim_defaults_and_clamps() {
+        let config: Config = toml::from_str("icon_size = 48").unwrap();
+        assert_eq!(config.preview_dim, DEFAULT_PREVIEW_DIM);
+
+        let mut config = Config {
+            preview_dim: MAX_PREVIEW_DIM + 1,
+            ..Config::default()
+        };
+        config.normalize();
+        assert_eq!(config.preview_dim, MAX_PREVIEW_DIM);
+
+        config.preview_dim = MIN_PREVIEW_DIM - 1;
+        config.normalize();
+        assert_eq!(config.preview_dim, MIN_PREVIEW_DIM);
     }
 
     #[test]

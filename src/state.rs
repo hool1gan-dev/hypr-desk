@@ -235,8 +235,9 @@ impl AppState {
         let settings = self.settings.borrow();
         let background_alpha = (100 - settings.menu_transparency) as f64 / 100.0;
         let border_alpha = settings.menu_border_opacity as f64 / 100.0;
+        let preview_dim = settings.preview_dim as f64 / 100.0;
         let css = format!(
-            ".desk-menu {{\n  background-color: alpha(@desk_theme_surface_container, {background_alpha:.3});\n  border-width: {}px;\n  border-style: solid;\n  border-color: alpha(@desk_theme_outline, {border_alpha:.3});\n}}\n.desk-rename-entry, .desk-rename-error {{\n  font-size: {}pt;\n}}\n",
+            ".desk-menu {{\n  background-color: alpha(@desk_theme_surface_container, {background_alpha:.3});\n  border-width: {}px;\n  border-style: solid;\n  border-color: alpha(@desk_theme_outline, {border_alpha:.3});\n}}\n.desk-rename-entry, .desk-rename-error {{\n  font-size: {}pt;\n}}\n.desk-preview-scrim {{\n  background-color: rgba(0, 0, 0, {preview_dim:.3});\n}}\n",
             settings.menu_border_width, settings.label_font_size
         );
         if let Some(provider) = self.appearance.borrow().as_ref() {
@@ -264,6 +265,7 @@ impl AppState {
             settings.monitors = config.monitors;
             settings.grid_padding = config.grid_padding;
             settings.menu_transparency = config.menu_transparency;
+            settings.preview_dim = config.preview_dim;
             settings.menu_border_opacity = config.menu_border_opacity;
             settings.menu_border_width = config.menu_border_width;
             settings.selection_padding = config.selection_padding;
